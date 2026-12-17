@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import threading
 import time
+import wave
 from types import SimpleNamespace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -24,8 +25,11 @@ from app.core.output_paths import to_output_url
 from app.core.gpu_lifecycle import gpu_provider_lifecycle
 from app.core.provider_lifecycle import NoopProviderLifecycle, ProviderLifecycle
 from app.core.history import history_manager
-from app.core.events import emit_event
+from app.core.events import emit_event, task_event_snapshot
+from app.services.dub_dialogue import boundary_gap, plan_dialogue, media_anchors, redistribute_wait
 from app.services.dubbing_review import dubbing_review_record
+from app.services.dubbing_documents import Documents, DocumentConflict
+from app.services.dub_subtitle_alignment import fingerprint, measure_groups
 from app.services.hardware_service import hardware_service
 from app.services.media_duration import probe_media_duration
 from app.core.schemas import TranscriptionResult
@@ -49,6 +53,7 @@ from app.services.tts.registry import (
     TTSProviderRegistry,
     normalize_tts_mode,
     resolve_tts_route,
+    tts_language_code,
 )
 from app.services.tts.speaches import SpeachesTTSProvider
 from app.services.tts.speech_cache import SpeechCache, synthesis_context, synthesis_signature
@@ -115,6 +120,8 @@ class DubbingService:
         self.tts_registry = tts_registry or self._build_tts_registry()
         self._cancel_events: Dict[str, threading.Event] = {}
         self._finished_events: Dict[str, threading.Event] = {}
+        self._worker_events_lock = threading.Lock()
+        self._worker_context = threading.local()
 
     def _build_tts_registry(self) -> TTSProviderRegistry:
         registry = TTSProviderRegistry(DEFAULT_TTS_REGISTRY.list())
@@ -177,7 +184,8 @@ class DubbingService:
         return True if event is None else event.wait(timeout)
 
     def _check_cancelled(self, task_id: str) -> None:
-        event = getattr(self, "_cancel_events", {}).get(task_id)
+        context = getattr(self, "_worker_context", None)
+        event = context.cancel_event if context and getattr(context, "task_id", None) == task_id else getattr(self, "_cancel_events", {}).get(task_id)
         if event and event.is_set():
             raise DubbingCancelled("Dubbing was cancelled")
 
@@ -514,7 +522,7 @@ class DubbingService:
                 result += " " + part
         return result
 
-    def _group_segments_for_dubbing(self, segments: List) -> List:
+    def _group_segments_for_dubbing(self, segments: List, anchors=()) -> List:
         """Combine subtitle fragments into sentence-sized TTS utterances."""
         groups: List = []
         current: List = []
@@ -535,6 +543,7 @@ class DubbingService:
                         end=max(float(member.end) for member in current),
                         text=text,
                         segment_indices=tuple(current_indices),
+                        anchor=any(abs(current[0].start - cut) <= .6 for cut in anchors),
                     )
                 )
             current.clear()
@@ -552,7 +561,8 @@ class DubbingService:
                     - min(group_start, float(segment.start))
                 )
                 gap = float(segment.start) - group_end
-                if gap > 0.75 or prospective_duration > NATURAL_MAX_GROUP_SECONDS:
+                if (gap > 0.75 or prospective_duration > NATURAL_MAX_GROUP_SECONDS
+                        or any(abs(segment.start - cut) <= .6 for cut in anchors)):
                     flush()
             current.append(segment)
             current_indices.append(index)
@@ -636,6 +646,13 @@ class DubbingService:
         positions, _, _ = cls._natural_timeline_plan(segments, durations, tempo_ratio, sentence_gap, lead_seconds)
         return positions[-1][1] if positions else 0.0
 
+    @staticmethod
+    def _natural_speech_deadline(segments, index, sentence_gap, total_duration):
+        """Use adjacent speech windows with the existing bounded start-lag tolerance."""
+        if index + 1 < len(segments):
+            return min(total_duration, float(segments[index + 1].start) + NATURAL_MAX_SYNC_LAG_SECONDS - sentence_gap)
+        return total_duration
+
     @classmethod
     def _natural_timeline_fits(
         cls, segments: List, durations: List[float], tempo_ratio: float,
@@ -646,7 +663,28 @@ class DubbingService:
         )
         return ((not positions or positions[-1][1] <= total_duration + 0.01)
                 and start_lag <= NATURAL_MAX_SYNC_LAG_SECONDS
-                and end_lag <= NATURAL_MAX_SYNC_LAG_SECONDS)
+                and all(end <= cls._natural_speech_deadline(
+                    segments, index, sentence_gap, total_duration) + 0.000001
+                        for index, (_, end) in enumerate(positions)))
+
+    @classmethod
+    def _required_natural_tempo(cls, segments, durations, total_duration, sentence_gap, lead_seconds):
+        """Use the same speech windows and start synchronization as actual fitting."""
+        def fits(rate):
+            return cls._natural_timeline_fits(segments, durations, rate, sentence_gap,
+                                              total_duration, lead_seconds)
+        if fits(1.0):
+            return 1.0
+        if not fits(3.0):
+            return None
+        low, high = 1.0, 3.0
+        for _ in range(20):
+            middle = (low + high) / 2
+            if fits(middle):
+                high = middle
+            else:
+                low = middle
+        return high
 
     @staticmethod
     def _post_tts_tempo_cap(provider: str | None, requested_speed: float) -> float:
@@ -665,20 +703,22 @@ class DubbingService:
     ) -> List[int]:
         positions, _, _ = cls._natural_timeline_plan(segments, durations, tempo, sentence_gap, lead_seconds)
         excesses: List[tuple[float, int]] = []
-        for index, (segment, (_, end)) in enumerate(zip(segments, positions)):
-            deadline = float(segment.end) + NATURAL_MAX_SYNC_LAG_SECONDS
-            if index + 1 < len(segments):
-                deadline = min(deadline, float(segments[index + 1].start)
-                               + NATURAL_MAX_SYNC_LAG_SECONDS - sentence_gap)
-            else:
-                deadline = min(deadline, total_duration)
-            slot = max(float(segment.end) - float(segment.start), 0.1)
-            score = max(0.0, end - deadline) + max(0.0, durations[index] / tempo - slot)
-            if score > 0.05:
+        for index, (segment, (start, end)) in enumerate(zip(segments, positions)):
+            deadline = cls._natural_speech_deadline(segments, index, sentence_gap, total_duration)
+            score = max(0.0, end - deadline,
+                        start - float(segment.start) - NATURAL_MAX_SYNC_LAG_SECONDS)
+            if score > 0.000001:
                 excesses.append((score, index))
-        if not excesses and segments:
-            excesses = [(durations[index] / tempo, index) for index in range(len(segments))]
-        chosen = [index for _, index in sorted(excesses, reverse=True)[:8]]
+        # Continue showing the delay in diagnostics, but avoid rewriting a line
+        # that fits its own window when only an earlier overrun made it late.
+        overlong = []
+        for score, index in excesses:
+            next_start = (float(segments[index + 1].start) - sentence_gap
+                          if index + 1 < len(segments) else total_duration)
+            window = min(next_start, total_duration) - float(segments[index].start)
+            if durations[index] / tempo > window + .000001:
+                overlong.append((score, index))
+        chosen = [index for _, index in sorted(overlong or excesses, reverse=True)[:8]]
         return sorted({row for index in chosen for row in getattr(segments[index], "segment_indices", ())})
 
     @classmethod
@@ -686,12 +726,7 @@ class DubbingService:
         positions, _, _ = cls._natural_timeline_plan(segments, durations, tempo, sentence_gap, lead_seconds)
         issues = []
         for index, (segment, (start, end)) in enumerate(zip(segments, positions)):
-            deadline = float(segment.end) + NATURAL_MAX_SYNC_LAG_SECONDS
-            if index + 1 < len(segments):
-                deadline = min(deadline, float(segments[index + 1].start)
-                               + NATURAL_MAX_SYNC_LAG_SECONDS - sentence_gap)
-            else:
-                deadline = min(deadline, total_duration)
+            deadline = cls._natural_speech_deadline(segments, index, sentence_gap, total_duration)
             excess = max(0.0, end - deadline,
                          start - float(segment.start) - NATURAL_MAX_SYNC_LAG_SECONDS)
             if excess <= 0.000001:
@@ -700,6 +735,10 @@ class DubbingService:
                 "segment_indices": list(getattr(segment, "segment_indices", ())),
                 "raw_seconds": round(durations[index], 3),
                 "fit_seconds": round(durations[index] / tempo, 3),
+                "nominal_available_seconds": round(max(0.0, (
+                    min(total_duration, float(segments[index + 1].start) - sentence_gap)
+                    if index + 1 < len(segments) else total_duration) - float(segment.start)), 3),
+                "delay_seconds": round(max(0.0, start - float(segment.start)), 3),
                 "available_seconds": round(max(0.0, deadline - start), 3),
                 "excess_seconds": round(excess, 3), "tempo": round(tempo, 3),
             })
@@ -745,6 +784,7 @@ class DubbingService:
         temp_dir: Path,
         *, provider: str | None = None, task_id: str | None = None,
         requested_speed: float = 1.0,
+        alignment_audio: list | None = None,
     ) -> Path:
         """Build a natural, non-overlapping timeline without per-line trimming."""
         fitted_dir = temp_dir / "fitted"
@@ -772,10 +812,11 @@ class DubbingService:
         durations = [self._probe_duration(raw) for raw in prepared_paths]
         sentence_gap = NATURAL_SENTENCE_GAP_SECONDS
         max_uniform_tempo = self._post_tts_tempo_cap(provider, requested_speed)
-        natural_end = self._natural_timeline_end(
-            segments, durations, 1.0, sentence_gap, total_duration
-        )
+        required_tempo = self._required_natural_tempo(
+            segments, durations, total_duration, NATURAL_MIN_SENTENCE_GAP_SECONDS,
+            NATURAL_MAX_UTTERANCE_LEAD_SECONDS)
         timing = {
+            "required_tempo": round(required_tempo, 3) if required_tempo is not None else None,
             "video_seconds": round(total_duration, 3),
             "utterance_count": len(segments),
             "raw_speech_seconds": round(sum(durations), 3),
@@ -795,7 +836,15 @@ class DubbingService:
         )
         timeline_tempo = None
         lead_seconds = 0.0
-        for candidate_gap, candidate_lead in pacing_options:
+        dialogue = plan_dialogue(segments, durations, total_duration, max_uniform_tempo,
+                                 delta=.10 / max(1., requested_speed)) if segments else None
+        if dialogue:
+            timeline_tempo = dialogue.base
+            timing["uniform_required_tempo"] = timing["required_tempo"]
+            timing["required_tempo"] = round(dialogue.base, 3)
+        # A previously renderable document must still fit if new anchor preferences
+        # are impossible. Keep the legacy compression diagnostics for real overflow.
+        for candidate_gap, candidate_lead in (() if dialogue else pacing_options):
             if not self._natural_timeline_fits(
                 segments, durations, max_uniform_tempo, candidate_gap,
                 total_duration, candidate_lead,
@@ -839,39 +888,63 @@ class DubbingService:
                     total_duration, NATURAL_MAX_UTTERANCE_LEAD_SECONDS,
                 ),
             )
-        positions, applied_start_lag, applied_end_lag = self._natural_timeline_plan(
-            segments, durations, timeline_tempo, sentence_gap, lead_seconds
-        )
+        if dialogue:
+            positions, rates = dialogue.positions, dialogue.rates
+        else:
+            positions, _, _ = self._natural_timeline_plan(
+                segments, durations, timeline_tempo, sentence_gap, lead_seconds
+            )
+            rates = [timeline_tempo] * len(positions)
+        applied_start_lag = max([0.] + [a - row.start for (a, _), row in zip(positions, segments)])
+        applied_end_lag = max([0.] + [b - row.end for (_, b), row in zip(positions, segments)])
+        timing.update({"pacing": "dialogue" if dialogue else "uniform_fallback",
+                       "peak_tempo": round(max(rates, default=timeline_tempo), 3),
+                       "locally_accelerated": sum(r > timeline_tempo + .001 for r in rates),
+                       "pause_seconds": round(sum(q[0] - p[1] for p, q in zip(positions, positions[1:])), 3)})
         timing.update({"applied_tempo": round(timeline_tempo, 3),
                        "effective_tempo": round(timeline_tempo * requested_speed, 3),
                        "max_start_lag_seconds": round(applied_start_lag, 3),
                        "max_end_lag_seconds": round(applied_end_lag, 3)})
         if task_id:
             history_manager.update_task(task_id, {"dubbing_timing": timing, "dubbing_review": None})
-        logger.info(
-            "Dubbing natural timeline uses one uniform tempo %.3fx, %.3fs sentence gaps, "
-            "and up to %.3fs distributed lead (groups=%s, natural_end=%.3fs, video=%.3fs)",
-            timeline_tempo,
-            sentence_gap,
-            lead_seconds,
-            len(segments),
-            natural_end,
-            total_duration,
-        )
+        logger.info("Dubbing pacing %s, base %.3fx, peak %.3fx, groups=%s, video=%.3fs",
+                    timing["pacing"], timeline_tempo, timing["peak_tempo"], len(segments), total_duration)
 
         cursor = 0.0
+        written_frames = 0
+        moved_wait = 0.
         for i, (raw, (actual_start, actual_end)) in enumerate(zip(prepared_paths, positions)):
+            if task_id:
+                self._check_cancelled(task_id)
             gap = actual_start - cursor
             if gap > 0.005:
                 gap_wav = fitted_dir / f"gap_{i:06d}.wav"
                 self._write_silence(gap_wav, gap)
                 entries.append(f"file '{gap_wav.as_posix()}'")
+                if alignment_audio is not None:
+                    with wave.open(str(gap_wav), "rb") as audio:
+                        written_frames += audio.getnframes()
 
             fitted_wav = fitted_dir / f"seg_{i:06d}.wav"
-            self._normalize_natural_audio(raw, fitted_wav, timeline_tempo)
+            self._normalize_natural_audio(raw, fitted_wav, rates[i])
             entries.append(f"file '{fitted_wav.as_posix()}'")
-            cursor = actual_end
+            if alignment_audio is not None:
+                if (dialogue and i + 1 < len(positions)
+                        and boundary_gap(segments[i].text) == .05
+                        and segments[i+1].start - segments[i].end < 1.5
+                        and not getattr(segments[i+1], "anchor", False)):
+                    with wave.open(str(fitted_wav), "rb") as audio:
+                        end = (written_frames + audio.getnframes()) / settings.DUB_SAMPLE_RATE
+                    moved_wait += redistribute_wait(fitted_wav, positions[i+1][0] - end - .12)
+                indices = getattr(segments[i], "segment_indices", ())
+                alignment_audio.append((indices or (i,), fitted_wav, written_frames / settings.DUB_SAMPLE_RATE))
+                with wave.open(str(fitted_wav), "rb") as audio:
+                    written_frames += audio.getnframes()
+            cursor = written_frames / settings.DUB_SAMPLE_RATE if alignment_audio is not None else actual_end
 
+        if task_id and moved_wait:
+            timing["redistributed_pause_seconds"] = round(moved_wait, 3)
+            history_manager.update_task(task_id, {"dubbing_timing": timing})
         # Keep the dub track as long as the source video. Without this silence,
         # muxing with -shortest truncates videos that have no subtitle near the end.
         trailing_gap = total_duration - cursor
@@ -1036,15 +1109,11 @@ class DubbingService:
             effective_voice = self._prepare_clone_voice(clone_sample_path, task_id)
 
         # Resolve subtitle source
-        result, lang_label = self._resolve_source_json(task, target_lang)
-        if not result or not result.segments:
-            raise ValueError("No subtitle data available for dubbing")
-        provider = self.provider_for_language(getattr(result, "language", None) or lang_label)
-        if provider == "edge" and clone_sample_path:
-            raise ValueError("Edge 在线配音不支持语音克隆，请使用标准预置音色。")
-
-        temp_dir = Path(settings.TEMP_DIR) / f"dub_{task_id}"
-        temp_dir.mkdir(parents=True, exist_ok=True)
+        documents = Documents(history_manager, settings.OUTPUT_DIR)
+        lang_label = target_lang or task.get("target_lang") or "source"
+        if not documents.state(task, lang_label).get('path'):
+            from app.services.dubbing_manuscript import generate_from_source
+            asyncio.run(generate_from_source(documents, task_id, lang_label, '0'))
 
         dub_audio_url: Optional[str] = None
         dub_video_url: Optional[str] = None
@@ -1054,11 +1123,28 @@ class DubbingService:
             self._cancel_events = {}
         if not hasattr(self, "_finished_events"):
             self._finished_events = {}
-        self._cancel_events[task_id] = cancel_event
-        self._finished_events[task_id] = finished_event
+        if not hasattr(self, "_worker_context"):
+            self._worker_context = threading.local()
+        self._worker_context.task_id = task_id
+        self._worker_context.cancel_event = cancel_event
+        if not hasattr(self, "_worker_events_lock"):
+            self._worker_events_lock = threading.Lock()
+        with self._worker_events_lock:
+            run = documents.begin_generation(task_id, lang_label, dict(voice=effective_voice, speed=speed, clone=clone_sample_path))
+            self._cancel_events[task_id] = cancel_event
+            self._finished_events[task_id] = finished_event
+        temp_dir = Path(settings.TEMP_DIR) / f"dub_{task_id}_{run['token']}"
         try:
-            history_manager.update_task(
-                task_id,
+            result = self._load_transcription(run["script_path"])
+            if not result or not result.segments:
+                raise ValueError("No subtitle data available for dubbing")
+            provider = self.provider_for_language(getattr(result, "language", None) or lang_label)
+            if provider == "edge" and clone_sample_path:
+                raise ValueError("Edge 在线配音不支持语音克隆，请使用标准预置音色。")
+
+            temp_dir.mkdir(parents=True, exist_ok=True)
+            documents.generation_status(
+                task_id, lang_label, run,
                 {
                     "dubbing_status": "processing",
                     "dubbing_voice": effective_voice,
@@ -1073,7 +1159,8 @@ class DubbingService:
             )
 
             segments = result.segments
-            dubbing_segments = self._group_segments_for_dubbing(segments)
+            anchors = media_anchors(video_path_obj, self.ffmpeg_path)
+            dubbing_segments = self._group_segments_for_dubbing(segments, anchors)
             logger.info(
                 "Dubbing grouped %s subtitle fragments into %s natural utterances",
                 len(segments),
@@ -1100,22 +1187,47 @@ class DubbingService:
                 task_id,
                 {"status": "dubbing", "message": "正在对齐时间轴...", "progress": 70},
             )
+            alignment_audio = []
             dub_track = self._build_timeline(
                 dubbing_segments, raw_paths, total_duration, temp_dir,
                 provider=provider, task_id=task_id, requested_speed=speed,
+                alignment_audio=alignment_audio,
+            )
+            corrections = measure_groups(
+                result, alignment_audio, settings.ASR_MODEL_PATH,
+                tts_language_code(getattr(result, "language", None) or lang_label),
+                lambda: self._check_cancelled(task_id),
             )
 
             # Persist dub audio
             settings.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
             stem = Path(task["filename"]).stem
-            ts = time.strftime("%Y%m%d_%H%M%S")
+            self._check_cancelled(task_id)
+            documents.generation_current(task_id, lang_label, run)
+            ts = run["token"]
             audio_name = f"{stem}_dubbing_{lang_label}_{ts}.wav"
             audio_out = settings.OUTPUT_DIR / audio_name
             shutil.copyfile(str(dub_track), str(audio_out))
             dub_audio_url = self._to_download_url(audio_out)
-            history_manager.update_task(
-                task_id, {"dubbing_audio_path": dub_audio_url}
-            )
+            timing_rows = []
+            for indices, audio, offset in alignment_audio:
+                with wave.open(str(audio), "rb") as stream:
+                    duration = stream.getnframes() / stream.getframerate()
+                for position, index in enumerate(indices):
+                    timing_rows.append(dict(index=index, start=offset + duration * position / len(indices),
+                                            end=offset + duration * (position + 1) / len(indices),
+                                            precision="actual" if len(indices) == 1 else "approximate"))
+            measured = {i: (start, end) for group in corrections for i, start, end in group}
+            for row in timing_rows:
+                if row["index"] in measured:
+                    row.update(start=measured[row["index"]][0], end=measured[row["index"]][1], precision="forced")
+            present = {row["index"] for row in timing_rows}
+            for index, segment in enumerate(result.segments):
+                if index not in present:
+                    timing_rows.append(dict(index=index, start=segment.start, end=segment.end, precision="approximate"))
+            timing_rows.sort(key=lambda row: row["index"])
+            documents.publish_generation(task_id, lang_label, run, audio=audio_out,
+                rows=timing_rows, fields={"dubbing_audio_path": dub_audio_url})
 
             # Stage D: mux into video
             emit_event(
@@ -1124,52 +1236,54 @@ class DubbingService:
             )
             video_name = f"{stem}_dubbed_{lang_label}_{ts}.mp4"
             video_out = settings.OUTPUT_DIR / video_name
+            self._check_cancelled(task_id)
+            documents.generation_current(task_id, lang_label, run)
             self._mux_video(video_path_obj, dub_track, video_out, total_duration, task_id)
+            self._check_cancelled(task_id)
             dub_video_url = self._to_download_url(video_out)
 
-            history_manager.update_task(
-                task_id,
-                {
+            published = documents.publish_generation(
+                task_id, lang_label, run, video=video_out,
+                fields={
+                    "status": "completed", "progress_percent": 100, "message": "配音完成", "failed_stage": None,
                     "dubbing_status": "completed",
                     "dubbing_audio_path": dub_audio_url,
                     "dubbing_raw_video_path": dub_video_url,
+                    "dub_subtitle_alignment": {
+                        "artifact": dub_video_url, "translation": fingerprint(result),
+                        "groups": corrections,
+                    } if corrections else None,
                     "dubbing_video_path": dub_video_url,
                     "dubbing_burn_subtitles": False,
                     "dubbing_end_note_enabled": False,
                 },
             )
-            emit_event(
-                task_id,
-                {"status": "dubbing_completed", "message": "配音完成", "progress": 100},
-            )
+            emit_event(task_id, task_event_snapshot(published))
             logger.info(f"Dubbing completed for task {task_id}: {video_out}")
 
         except DubbingCancelled as e:
-            history_manager.update_task(
-                task_id, {"dubbing_status": "cancelled", "dubbing_error": str(e)}
-            )
+            documents.generation_status(task_id, lang_label, run,
+                {"status": "cancelled", "dubbing_status": "cancelled", "dubbing_error": str(e)}, invalidate=True)
             emit_event(task_id, {"status": "dubbing_cancelled", "message": str(e), "progress": 0})
             raise
         except DubbingCompressionRequired as exc:
             task = history_manager.get_task(task_id) or {}
             awaiting_pipeline_approval = task.get("pipeline_status") == "processing"
-            history_manager.update_task(
-                task_id,
+            documents.generation_status(
+                task_id, lang_label, run,
                 {"dubbing_status": "awaiting_compression" if awaiting_pipeline_approval else "failed",
                  "dubbing_error": str(exc), "dubbing_review": dubbing_review_record(exc, lang_label)},
             )
             emit_event(task_id, {"status": "dubbing_compression_required", "message": str(exc)})
             raise
+        except DocumentConflict:
+            raise
         except Exception as e:
             logger.exception(f"Dubbing failed for task {task_id}")
-            history_manager.update_task(
-                task_id,
-                {"dubbing_status": "failed", "dubbing_error": str(e)},
-            )
-            emit_event(
-                task_id,
-                {"status": "dubbing_failed", "message": str(e), "progress": 0},
-            )
+            published = documents.generation_status(task_id, lang_label, run,
+                {"status": "failed", "dubbing_status": "failed", "dubbing_error": str(e),
+                 "message": str(e), "failed_stage": "dubbing"})
+            emit_event(task_id, task_event_snapshot(published))
             raise
         finally:
             # Clean up temp dir
@@ -1178,9 +1292,16 @@ class DubbingService:
                     shutil.rmtree(temp_dir, ignore_errors=True)
             except Exception:
                 pass
-            finished_event.set()
-            self._cancel_events.pop(task_id, None)
-            self._finished_events.pop(task_id, None)
+            self._finish_worker(task_id, cancel_event, finished_event)
+
+    def _finish_worker(self, task_id, cancel_event, finished_event):
+        finished_event.set()
+        with self._worker_events_lock:
+            if self._cancel_events.get(task_id) is cancel_event:
+                self._cancel_events.pop(task_id, None)
+            if self._finished_events.get(task_id) is finished_event:
+                self._finished_events.pop(task_id, None)
+
 
 
 dubbing_service = DubbingService()

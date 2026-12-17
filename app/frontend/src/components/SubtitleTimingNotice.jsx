@@ -47,15 +47,10 @@ export default function SubtitleTimingNotice({ task, blocked, acquireUndo, onTas
     }
   };
 
-  if (!summary || (!summary.changed_rows?.length && !summary.remaining_overlaps && summary.status !== 'undone')) return null;
+  if (!summary || (!summary.changed_rows?.length && summary.status !== 'undone')) return null;
   return <div data-testid="subtitle-timing-notice" role="note" className="mb-3 rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-sm text-blue-950 dark:border-blue-700 dark:bg-blue-950/40 dark:text-blue-100">
     <p>{summary.status === 'undone' ? t('timingUndone') : `${t('timingRepaired')} ${summary.changed_rows?.length || 0}`}</p>
     {summary.status !== 'undone' && summary.changed_rows?.length > 0 && <p className="mt-1 text-xs">{t('timingRepairBounds')}</p>}
-    {summary.status !== 'undone' && summary.remaining_overlaps > 0 && <>
-      <p className="mt-1">{t('timingRemaining')} {summary.remaining_overlaps}</p>
-      <p className="text-xs">{t('timingRemainingHint')}</p>
-      <div className="mt-1 flex flex-wrap gap-2">{summary.remaining_rows?.map(row => <button key={row} type="button" className="underline" onClick={() => onJump(row)}>#{row}</button>)}</div>
-    </>}
     {task.subtitle_timing_active && <button type="button" onClick={undo} disabled={blocked || busy || pending === scope} className="mt-2 rounded border border-blue-500 px-2 py-1 disabled:opacity-50">
       {pending === scope ? t('timingUndoPending') : t('timingUndo')}
     </button>}

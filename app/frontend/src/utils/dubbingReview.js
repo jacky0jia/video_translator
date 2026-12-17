@@ -1,4 +1,4 @@
-import { subtitleReviewRows } from './subtitleReview';
+import { subtitleReviewRows } from './subtitleReview.js';
 
 export function dubbingReviewView(review, language, rowCount) {
   if (!review || review.status !== 'required' || review.target_lang !== language) return { active: false, rows: [], issues: [] };
@@ -16,6 +16,6 @@ export function dubbingReviewView(review, language, rowCount) {
 }
 
 export function dubbingIssueMessage(issue, template) {
-  return ['raw_seconds', 'fit_seconds', 'available_seconds', 'excess_seconds'].reduce((text, key) =>
+  return ['raw_seconds', 'fit_seconds', 'available_seconds', 'excess_seconds', 'nominal_available_seconds', 'delay_seconds'].reduce((text, key) =>
     text.replaceAll(`{${key}}`, (Math.ceil(issue[key] * 100) / 100).toFixed(2)), template);
 }

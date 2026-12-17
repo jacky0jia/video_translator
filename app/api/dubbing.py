@@ -1,5 +1,6 @@
 """Dubbing API routes. Mirrors the structure of `app/api/burn.py`."""
 import logging
+from uuid import uuid4
 from dataclasses import asdict
 from pathlib import Path
 from typing import Optional
@@ -11,10 +12,12 @@ from app.core.config import settings
 from app.core.events import emit_event, task_event_snapshot
 from app.core.file_security import AUDIO_EXTENSIONS, MAX_CLONE_BYTES, save_upload, validate_file_component
 from app.core.history import history_manager
-from app.services.dubbing_service import dubbing_service
+from app.services.dubbing_documents import DocumentConflict
+from app.services.dubbing_service import dubbing_service, DubbingCancelled
 from app.services.dubbing_service import _is_kokoro_mode
 from app.services.pipeline_service import pipeline_service
 from app.services.translation_review_service import TranslationReviewService, translation_busy
+from app.services.dubbing_service import NATURAL_MAX_KOKORO_TEMPO, NATURAL_MAX_EDGE_TEMPO
 from app.services.tts.registry import is_korean_language, resolve_tts_route
 from app.services.tts.voice_selection import resolve_available_voice
 
@@ -48,23 +51,23 @@ def _run_dubbing_task(
     speed: float,
     clone_sample_path: Optional[str],
 ):
+    before = history_manager.get_task(task_id)
     try:
+        # The service atomically publishes success/failure with its generation owner.
         dubbing_service.dub(task_id, target_lang, voice, speed, clone_sample_path)
-        saved = history_manager.update_task(task_id, {
-            "status": "completed", "dubbing_status": "completed",
-            "progress_percent": 100, "message": "配音完成", "failed_stage": None,
-        })
-        if saved:
-            emit_event(task_id, task_event_snapshot(saved))
+    except (DocumentConflict, DubbingCancelled):
+        return
     except Exception as exc:
         logger.exception(f"Background dubbing task failed for {task_id}")
-        # Validation can fail before dub() publishes its own error state.
-        saved = history_manager.update_task(task_id, {
-            "status": "failed", "dubbing_status": "failed", "dubbing_error": str(exc),
-            "message": str(exc), "failed_stage": "dubbing",
-        })
-        if saved:
-            emit_event(task_id, task_event_snapshot(saved))
+        # Only pre-generation validation failures retain the entry revision.
+        latest = history_manager.get_task(task_id)
+        if before and latest and latest.get("direct_dubbing_request") == before.get("direct_dubbing_request") and latest.get("dubbing_generation_token") == before.get("dubbing_generation_token"):
+            saved = history_manager.compare_and_update_task(task_id, latest.get("state_revision", 0), {
+                "status": "failed", "dubbing_status": "failed", "dubbing_error": str(exc),
+                "message": str(exc), "failed_stage": "dubbing",
+            })
+            if saved:
+                emit_event(task_id, task_event_snapshot(saved))
 
 
 @router.post("/dubbing")
@@ -75,7 +78,7 @@ async def start_dubbing(request: DubbingRequest, background_tasks: BackgroundTas
 
     if pipeline_service.is_busy(request.task_id) or translation_busy(request.task_id):
         raise HTTPException(status_code=409, detail="Pipeline is still processing or stopping")
-    if request.target_lang != "source" and task.get("translation_reviews"):
+    if request.target_lang != "source" and task.get("translation_reviews") and not (task.get("dubbing_documents") or {}).get(request.target_lang or task.get("target_lang"), {}).get("path"):
         if not TranslationReviewService(history_manager).is_approved(request.task_id, request.target_lang or task.get("target_lang")):
             raise HTTPException(status_code=409, detail="Review the current subtitles before dubbing")
     video_path = task.get("upload_path") or task.get("source_path")
@@ -114,6 +117,10 @@ async def start_dubbing(request: DubbingRequest, background_tasks: BackgroundTas
         raise HTTPException(status_code=400, detail="speed must be in [0.25, 4.0]")
     if route.provider_id == "kokoro" and not (0.5 <= request.speed <= 2.0):
         raise HTTPException(status_code=400, detail="Kokoro speed must be in [0.5, 2.0]")
+    if route.provider_id == "kokoro" and request.speed > NATURAL_MAX_KOKORO_TEMPO:
+        raise HTTPException(status_code=400, detail="Kokoro speech speed exceeds its 1.40x limit")
+    if route.provider_id == "edge" and request.speed > NATURAL_MAX_EDGE_TEMPO:
+        raise HTTPException(status_code=400, detail="Edge speech speed exceeds its 1.40x limit")
     if route.provider_id in {"cosyvoice", "qwen"}:
         if request.speed != 1.0:
             raise HTTPException(status_code=400, detail="Local cloned-voice generation speed must be 1.0")
@@ -140,7 +147,7 @@ async def start_dubbing(request: DubbingRequest, background_tasks: BackgroundTas
         raise HTTPException(status_code=404, detail="Task not found")
     if task.get("burn_status") == "processing" or task.get("dubbing_status") == "processing":
         raise HTTPException(status_code=409, detail="Task is still processing or stopping")
-    if request.target_lang != "source" and task.get("translation_reviews"):
+    if request.target_lang != "source" and task.get("translation_reviews") and not (task.get("dubbing_documents") or {}).get(request.target_lang or task.get("target_lang"), {}).get("path"):
         if not TranslationReviewService(history_manager).is_approved(request.task_id, request.target_lang or task.get("target_lang")):
             raise HTTPException(status_code=409, detail="Review the current subtitles before dubbing")
     # Reserve before handing work to a thread: edits/translation/approval must
@@ -148,7 +155,7 @@ async def start_dubbing(request: DubbingRequest, background_tasks: BackgroundTas
     history_manager.update_task(request.task_id, {"status": "dubbing", "dubbing_status": "processing",
                                                 "dubbing_error": None, "progress_percent": 0,
                                                 "pipeline_status": None, "pipeline_stage": None,
-                                                "last_process_route": "dubbing"})
+                                                "last_process_route": "dubbing", "direct_dubbing_request": uuid4().hex})
     background_tasks.add_task(
         _run_dubbing_task,
         request.task_id,

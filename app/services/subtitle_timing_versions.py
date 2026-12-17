@@ -207,7 +207,7 @@ class SubtitleTimingVersions:
         updates = {key: projected[key] for key in ('transcription_path', 'translations')}
         if 'selected' in paths:
             updates['translation_path'] = projected['translation_path']
-        updates.update(translation_reviews=reviews, subtitle_outputs={},
+        updates.update(translation_reviews=reviews, subtitle_outputs={}, translation_subtitle_outputs={},
             status='awaiting_review' if waiting else 'transcribed',
             pipeline_status='awaiting_review' if waiting else None,
             pipeline_stage=None, gpu_stage=None, progress_percent=0, failed_stage=None, cancelled_stage=None,
@@ -215,6 +215,8 @@ class SubtitleTimingVersions:
             outputs_stale=bool(any(task.get(key) for key in
                 ('dubbing_audio_path', 'dubbing_video_path', 'dubbing_raw_video_path', 'burn_path'))),
             dubbing_status='stale', burn_status='stale')
+        if task.get("dubbing_documents"):
+            updates["dubbing_status"] = task.get("dubbing_status")
         if waiting:
             updates['translation_review_language'] = target
         if task.get('dubbing_review'):
@@ -225,6 +227,16 @@ class SubtitleTimingVersions:
         latest = self._task(task['task_id'])
         if latest.get('state_revision', 0) != task.get('state_revision', 0) or self._load(latest)[1] != expected_digest:
             raise TimingVersionConflict('Subtitles changed; analyze again')
+        from app.services.dubbing_documents import Documents
+        documents = Documents(self.history, self.root)
+        states = dict(task.get("dubbing_documents") or {})
+        if any(task.get(key) for key in ("dubbing_audio_path", "dubbing_video_path", "dubbing_review")):
+            for language in set(task.get("translations") or {}) | {(task.get("target_lang") or "source") if task.get("translation_path") else "source"}:
+                previous = states.get(language, {})
+                if not previous.get("path") and not previous.get("legacy_candidate"):
+                    candidate = documents.snapshot(task, documents.translation(task, language))
+                    states[language] = {**previous, "legacy_candidate": candidate}
+            updates["dubbing_documents"] = states
         state = self.history.compare_and_update_task(task['task_id'], task.get('state_revision', 0), updates)
         if not state:
             raise TimingVersionConflict('Task changed before timing publication')

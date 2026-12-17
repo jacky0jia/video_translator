@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import json
 import logging
 import os
@@ -33,6 +34,14 @@ class LlamaTTSArtifactError(RuntimeError):
 
 class LlamaTTSExecutionError(RuntimeError):
     """The verified executable could not start or complete synthesis."""
+
+
+class LlamaTTSInternalPause(RuntimeError):
+    """An abnormal pause inside a single utterance warrants a split retry."""
+
+
+class LlamaTTSGenerationLimit(RuntimeError):
+    """Speech reached the pinned runtime's 256-frame generation boundary."""
 
 
 def select_amd_vulkan_device(artifacts: "LlamaTTSArtifactSet") -> str:
@@ -253,7 +262,7 @@ class LlamaTTSWorkerClient:
 
         async with self._lock:
             try:
-                return await self._attempt(normalized_text, normalized_language, voice, should_cancel, timeout)
+                return await self._attempt_with_recovery(normalized_text, normalized_language, voice, should_cancel, timeout)
             except LlamaTTSExecutionError as exc:
                 if self._device not in {"cuda", "vulkan"} or not self._auto_cpu_fallback:
                     raise
@@ -265,10 +274,44 @@ class LlamaTTSWorkerClient:
                 self._device_id = None
                 self._report(fallback_reason=str(exc), state="retrying")
                 try:
-                    return await self._attempt(normalized_text, normalized_language, voice, should_cancel, timeout)
+                    return await self._attempt_with_recovery(normalized_text, normalized_language, voice, should_cancel, timeout)
                 except LlamaTTSExecutionError as cpu_error:
                     label = "CUDA" if failed_device == "cuda" else "Vulkan"
                     raise LlamaTTSExecutionError(f"{label} failed: {exc}; CPU retry failed: {cpu_error}") from cpu_error
+
+    async def _attempt_with_recovery(self, text, language, voice, should_cancel, timeout, *, _depth=0):
+        # A manuscript row can already span 18 seconds before TTS grouping.
+        # Use one of the two split levels up front for dense Chinese narration.
+        split = None
+        if not _depth and language == 'zh' and len(text) >= 90:
+            for pattern in (r'[。！？；]', r'[，：,](?!\d)'):
+                candidates = [m.end() for m in re.finditer(pattern, text)
+                              if len(text) / 3 <= m.end() <= 2 * len(text) / 3]
+                if candidates:
+                    split = min(candidates, key=lambda pos: abs(pos - len(text) / 2))
+                    break
+        if split is None:
+            try:
+                return await self._attempt(text, language, voice, should_cancel, timeout)
+            except (LlamaTTSGenerationLimit, LlamaTTSInternalPause):
+                if _depth >= 2 or len(text) < (16 if _depth else 4):
+                    raise
+                boundaries = [m.end() for m in re.finditer(r"[。！？；，：!?;\s]|[.,](?!\d)", text)
+                              if text[:m.end()].strip() and text[m.end():].strip()]
+                split = min(boundaries, key=lambda pos: abs(pos - len(text) / 2)) if boundaries else len(text) // 2
+        parts = [text[:split].strip(), text[split:].strip()]
+        audio_parts = [
+            await self._attempt_with_recovery(part, language, voice, should_cancel, timeout, _depth=_depth + 1)
+            for part in parts
+        ]
+        output = io.BytesIO()
+        with wave.open(output, 'wb') as combined:
+            for index, audio in enumerate(audio_parts):
+                with wave.open(io.BytesIO(audio), 'rb') as source:
+                    if index == 0:
+                        combined.setparams(source.getparams())
+                    combined.writeframes(source.readframes(source.getnframes()))
+        return output.getvalue()
 
     async def _attempt(self, normalized_text, normalized_language, voice, should_cancel, timeout):
         if should_cancel and should_cancel():
@@ -445,11 +488,19 @@ class LlamaTTSWorkerClient:
                 width = source.getsampwidth()
                 rate = source.getframerate()
                 frames = source.getnframes()
+                pcm = source.readframes(frames)
         except (OSError, EOFError, wave.Error) as exc:
             raise RuntimeError("llama-tts returned an invalid WAV") from exc
         duration = frames / rate if rate else 0
+        if abs(duration - 20.48) <= 0.01:
+            raise LlamaTTSGenerationLimit("Qwen speech reached the generation limit and may repeat or be incomplete; retry synthesis, not translation compression")
         if channels != 1 or width != 2 or rate != 24_000 or duration < 0.1:
             raise RuntimeError("llama-tts WAV must be non-empty mono PCM-16 at 24000 Hz")
+        from app.services.tts.audio import has_runaway_pause
+        if len(pcm) != frames * 2:
+            raise RuntimeError("llama-tts returned truncated PCM data")
+        if has_runaway_pause(pcm, rate):
+            raise LlamaTTSInternalPause("Qwen speech has an abnormal internal pause. Retry synthesis.")
         if duration > max(30.0, len(text) * 1.5):
             raise RuntimeError(f"llama-tts returned abnormal duration: {duration:.3f}s")
         return audio

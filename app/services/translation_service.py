@@ -291,7 +291,7 @@ class TranslationService:
         if fit_to_duration:
             budgets = [self._dubbing_character_budget(seg, target_lang) for seg in current_batch]
             dubbing_requirements = (
-                "4. These translations will be spoken within the original time slots. "
+                "4. Each input is a spoken passage. Within a passage, combine fragments, reorder clauses and form natural sentences in the target language. Ignore original subtitle breaks. Use punctuation for audible pauses. "
                 "First be accurate, then concise and clear: express the full meaning in natural spoken "
                 "language with no unnecessary filler or repetition, while preserving every "
                 "fact, name, number, qualification, negation, and causal relationship from the source.\n"
@@ -320,6 +320,14 @@ class TranslationService:
                     f"Existing translations:\n{current_text}\n"
                 )
 
+        structure = (
+            f"3. Return exactly {len(current_batch)} strings, one per numbered passage. "
+            "You may merge and redivide sentences inside a passage. "
+            "Keep facts in their own passage and never pull their events from adjacent passages.\n"
+            if fit_to_duration else
+            f"3. You MUST return EXACTLY {len(current_batch)} translations, one for each target segment. Do NOT merge multiple segments into one translation, even if a segment is very short.\n"
+            "4. Keep each translation aligned to its own source row; never pull their events, facts, or clauses from neighboring rows into this row.\n"
+        )
         prompt = (
             f"Translate the following video segments into {target_lang}. \n\n"
             f"### Contextual Reference (Do NOT translate these):\n"
@@ -330,8 +338,7 @@ class TranslationService:
             f"### Requirements:\n"
             f"1. Translate accurately, concisely, and clearly while maintaining the original tone and emotional context. Preserve all facts, numbers, names, negations, conditions, and causal relationships.\n"
             f"2. Output only a JSON object with a 'translations' key containing a list of strings in the same order as the target segments.\n"
-            f"3. You MUST return EXACTLY {len(current_batch)} translations, one for each target segment. Do NOT merge multiple segments into one translation, even if a segment is very short.\n"
-            "4. Keep each translation aligned to its own source row; do not borrow meaning from an adjacent row.\n"
+            f"{structure}"
             f"{dubbing_requirements}"
             f'Example: {{"translations": ["翻译1", "翻译2"]}}\n'
         )
@@ -569,7 +576,9 @@ class TranslationService:
                     )
 
             # If LLM merged or split segments, retry segment by segment for this batch
-                    if len(batch_translations) != len(current_batch):
+                    if (len(batch_translations) != len(current_batch)
+                            or (len(current_batch) > 1 and any(
+                                self._translation_failed(value) for value in batch_translations))):
                         logger.warning(
                             f"Batch {batch_idx + 1} returned {len(batch_translations)} translations but expected {len(current_batch)}. Retrying segment by segment..."
                         )
@@ -624,8 +633,8 @@ class TranslationService:
                                 try:
                                     candidate = await self.translate_batch(
                                         [current_batch[local_index]],
-                                        all_segments[max(0, row - 2):row],
-                                        all_segments[row + 1:row + 3],
+                                        [],
+                                        [],
                                         target_lang, fit_to_duration=fit_to_duration,
                                     )
                                     if len(candidate) == 1 and not self._translation_failed(candidate[0]):

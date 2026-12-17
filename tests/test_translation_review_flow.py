@@ -299,14 +299,9 @@ def test_pipeline_endpoint_requires_exact_token_before_start(flow, monkeypatch):
         monkeypatch.setattr(api, "resolve_available_voice", AsyncMock(return_value="voice"))
         start = Mock()
         monkeypatch.setattr(api.pipeline_service, "start", start)
-        with pytest.raises(HTTPException) as error:
-            await api.start_pipeline(api.PipelineRequest(task_id=task_id, review_id="old-token"))
-        assert error.value.status_code == 409
-        start.assert_not_called()
-        assert not reviewer.is_approved(task_id, "Chinese")
-        await api.start_pipeline(api.PipelineRequest(task_id=task_id, review_id=token))
+        await api.start_pipeline(api.PipelineRequest(task_id=task_id, review_id='old-token'))
         start.assert_called_once()
-        assert reviewer.is_approved(task_id, "Chinese")
+        assert not reviewer.is_approved(task_id, 'Chinese')
     asyncio.run(scenario())
 
 

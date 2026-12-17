@@ -1,5 +1,6 @@
 import { useI18n } from '../contexts/I18nContext';
-import { languageCode, PROCESS_STAGES, useTaskProcessing } from '../hooks/useTaskProcessing';
+import { languageCode, PROCESS_STAGES } from '../hooks/useTaskProcessing';
+import SubtitleContentSelect from './SubtitleContentSelect';
 import EmptyWorkflowState from './EmptyWorkflowState';
 import VideoOutputOptions from './VideoOutputOptions';
 
@@ -10,7 +11,7 @@ function OutputOptions({ processing }) {
   const { t } = useI18n();
   const { burn, endNoteEnabled, format, matchingVoices, route, running, setBurn, setEndNoteEnabled, setSpeed, setSubtitleContent, setVoice, speed, subtitleContent, ttsMode, voice, voiceError } = processing;
   if (route === 'subtitles') return <>
-    <label className="block"><span className="app-field-label">{t('subtitleContent')}</span><select className="app-input w-full" value={subtitleContent} onChange={e => setSubtitleContent(e.target.value)} disabled={running}><option value="translated">{t('translationOnly')}</option><option value="bilingual">{t('sourceAndTranslation')}</option></select></label>
+    <SubtitleContentSelect value={subtitleContent} onChange={setSubtitleContent} disabled={running} allowOriginal />
     <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700"><span><strong className="block text-sm font-medium">{t('burnIntoVideo')}</strong><span className="text-xs text-slate-500 dark:text-slate-400">{t('burnIntoVideoHint')}</span></span><input type="checkbox" className="app-switch" checked={burn} onChange={e => setBurn(e.target.checked)} disabled={running} /></label>
     {burn && <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700"><span><strong className="block text-sm font-medium">{t('endNote')}</strong><span className="text-xs text-slate-500 dark:text-slate-400">{t('endNoteHint')}</span></span><input type="checkbox" className="app-switch" checked={endNoteEnabled} onChange={e => setEndNoteEnabled(e.target.checked)} disabled={running} /></label>}
     {burn && <VideoOutputOptions processing={processing} />}
@@ -20,7 +21,7 @@ function OutputOptions({ processing }) {
     <label><span className="app-field-label">{t('voice')}</span><select className="app-input w-full" value={voice} onChange={e => setVoice(e.target.value)} disabled={running}>{matchingVoices.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}</select></label>
     <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700"><span><strong className="block text-sm font-medium">{t('burnIntoVideo')}</strong><span className="text-xs text-slate-500 dark:text-slate-400">{t('burnIntoVideoHint')}</span></span><input type="checkbox" className="app-switch" checked={burn} onChange={e => setBurn(e.target.checked)} disabled={running} /></label>
     <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700"><span><strong className="block text-sm font-medium">{t('endNote')}</strong><span className="text-xs text-slate-500 dark:text-slate-400">{t('endNoteHint')}</span></span><input type="checkbox" className="app-switch" checked={endNoteEnabled} onChange={e => setEndNoteEnabled(e.target.checked)} disabled={running} /></label>
-    {burn && <label className="block"><span className="app-field-label">{t('subtitleContent')}</span><select className="app-input w-full" value={subtitleContent} onChange={e => setSubtitleContent(e.target.value)} disabled={running}><option value="translated">{t('translationOnly')}</option><option value="bilingual">{t('sourceAndTranslation')}</option></select></label>}
+    {burn && <SubtitleContentSelect value={subtitleContent} onChange={setSubtitleContent} disabled={running} />}
     <VideoOutputOptions processing={processing} />
     {ttsMode === 'qwen' ? <p className="app-note">{t('qwenFixedSpeed')}</p> : <label><span className="mb-1 flex justify-between text-sm"><span>{t('speechSpeed')}</span><strong>{speed.toFixed(2)}x</strong></span><input className="w-full accent-indigo-600" type="range" min="0.8" max="1.4" step="0.05" value={speed} onChange={e => setSpeed(Number(e.target.value))} disabled={running} /></label>}
     {voiceError && <p role="alert" className="rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-700 dark:bg-red-950/30 dark:text-red-200">{voiceError}</p>}
@@ -41,8 +42,7 @@ function ProcessingStatus({ processing }) {
 
 export default function ProcessPanel(props) {
   const { t } = useI18n();
-  const { task } = props;
-  const processing = useTaskProcessing(props);
+  const { task, processing } = props;
   const { burn, cancel, decideCompression, format, onlineLanguages, retryFailedStage, route, run, running, setFormat, setRoute, status, targetLang, voice } = processing;
   const awaitingCompression = task?.pipeline_status === 'awaiting_compression' || status === 'awaiting_compression';
   if (!task) return <section className="app-panel app-process-empty"><div className="app-panel-heading"><span className="app-step">03</span><div><h2>{t('processPanel')}</h2><p>{t('processPanelHint')}</p></div></div><EmptyWorkflowState icon="＋" title={t('processEmptyTitle')} description={t('selectTaskProcess')} action={t('goToTasks')} onAction={() => props.onNavigate?.('tasks')} /></section>;

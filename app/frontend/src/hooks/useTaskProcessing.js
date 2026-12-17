@@ -4,7 +4,7 @@ import { useTaskScope, useTaskScopedState } from './useTaskScope';
 import {
   completedStageIds, deriveTaskProcessingState, selectedWorkflowState, retryPlanForFailure, stageId,
   stageIdForEvent, localizedTaskMessage, isStandaloneTranscriptionEvent,
-  standaloneTranscriptionCompletion, stageProgressForEvent, subtitleVisibility,
+  standaloneTranscriptionCompletion, stageProgressForEvent, burnSubtitleTracks,
 } from './taskProcessingState';
 import { useToast } from '../contexts/ToastContext';
 import { useI18n } from '../contexts/I18nContext';
@@ -40,7 +40,9 @@ export function useTaskProcessing({ task, onTaskRefresh, subtitleStyle: provided
   const { options, setters, setOption } = useWorkflowOptions(scope, task, taskStateIsStale);
   const subtitleStyle = providedSubtitleStyle ?? options.subtitle_style;
   const { route, subtitle_format: format, burn_subtitles: burn, end_note_enabled: endNoteEnabled,
-    output_options: videoOutput, subtitle_content: subtitleContent, voice, speed } = options;
+    output_options: videoOutput, subtitle_content: selectedContent, voice, speed } = options;
+  const subtitleContent = route === 'dubbing' && selectedContent === 'original' ? 'translated' : selectedContent;
+  const originalOnly = subtitleContent === 'original';
   const { route: setRoute, subtitle_format: setFormat, burn_subtitles: setBurn, end_note_enabled: setEndNoteEnabled,
     output_options: setVideoOutput, subtitle_content: setSubtitleContent, voice: setVoice, speed: setSpeed } = setters;
   const [videoPlan, setVideoPlan] = useTaskScopedState(scope, null);
@@ -66,15 +68,16 @@ export function useTaskProcessing({ task, onTaskRefresh, subtitleStyle: provided
   const targetLang = task?.target_lang || 'Chinese';
   const requiredStages = useMemo(() => route === 'dubbing'
     ? (burn || endNoteEnabled ? PROCESS_STAGES : ['transcribe', 'translate', 'dub'])
-    : burn ? ['transcribe', 'translate', 'render'] : ['transcribe', 'translate'], [route, burn, endNoteEnabled]);
+    : originalOnly ? (burn ? ['transcribe', 'render'] : ['transcribe'])
+      : burn ? ['transcribe', 'translate', 'render'] : ['transcribe', 'translate'], [route, burn, endNoteEnabled, originalOnly]);
   const matchingVoices = useMemo(
     () => voices.filter(item => voiceMatches(item, targetLang)),
     [voices, targetLang],
   );
   const completedStages = useMemo(
     () => completedStageIds(liveCompletion?.scope === scope
-      ? { ...task, ...liveCompletion.evidence } : task, targetLang),
-    [task, targetLang, liveCompletion, scope],
+      ? { ...task, ...liveCompletion.evidence } : task, targetLang, route),
+    [task, targetLang, route, liveCompletion, scope],
   );
 
   useEffect(() => {
@@ -269,12 +272,14 @@ export function useTaskProcessing({ task, onTaskRefresh, subtitleStyle: provided
 
   const createSubtitleFile = useCallback(async () => {
     const body = new URLSearchParams();
-    body.append('json_path', task.translation_path || task.transcription_path);
+    body.append('json_path', originalOnly ? task.transcription_path : task.translation_path || task.transcription_path);
     body.append('format', format);
     body.append('task_id', task.task_id);
     body.append('mode', route === 'dubbing' ? 'translated' : subtitleContent);
     body.append('download', 'false');
     body.append('process_route', route);
+    body.append('document_context', route === 'dubbing' ? 'dubbing' : 'translation');
+    body.append('target_lang', originalOnly ? 'source' : targetLang);
     body.append('burn_enabled', String(burn));
     body.append('source_color', subtitleStyle?.sourceColor || '#FFFFFF');
     body.append('target_color', subtitleStyle?.targetColor || '#FDE047');
@@ -290,11 +295,22 @@ export function useTaskProcessing({ task, onTaskRefresh, subtitleStyle: provided
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.detail || 'Subtitle export failed');
     return data;
-  }, [burn, format, route, subtitleContent, subtitleStyle, task]);
+  }, [burn, format, originalOnly, route, subtitleContent, subtitleStyle, task, targetLang]);
 
   // During preflight/POST, a snapshot still belongs to the previous run.
   // Subscribe only after the server has acknowledged this start.
   useTaskSSE(startPending ? null : (running ? task?.task_id : null), event => {
+    const manuscriptRevision = event.dubbing_manuscript_revisions?.[targetLang];
+    const knownManuscripts = scope.manuscriptRevisions ||= {};
+    const newManuscript = manuscriptRevision && knownManuscripts[targetLang] !== manuscriptRevision;
+    if (newManuscript) knownManuscripts[targetLang] = manuscriptRevision;
+    if (newManuscript || (event.dubbing_manuscript_ready === true && !manuscriptRevision)) refresh().catch(() => {});
+    const artifactRevision = event.dubbing_artifact_revisions?.[targetLang];
+    const knownArtifacts = scope.artifactRevisions ||= {};
+    if (artifactRevision && knownArtifacts[targetLang] !== artifactRevision) {
+      knownArtifacts[targetLang] = artifactRevision;
+      refresh().catch(() => {});
+    }
     if (Number.isSafeInteger(event.state_revision)) scope.latestRevision = Math.max(scope.latestRevision ?? -1, event.state_revision);
     if (event.pipeline_status === 'awaiting_dubbing_edit' || event.status === 'awaiting_dubbing_edit') {
       const restored = deriveTaskProcessingState(event, t);
@@ -362,7 +378,7 @@ export function useTaskProcessing({ task, onTaskRefresh, subtitleStyle: provided
     if (['pipeline_dubbing', 'dubbing'].includes(event.status) && event.dubbing_status !== 'completed') {
       setLiveCompletion(null);
     } else if (event.status === 'dubbing_completed'
-        && completedStageIds(event, targetLang).includes('dub')) {
+        && completedStageIds(event, targetLang, route).includes('dub')) {
       setLiveCompletion({ scope, evidence: event });
     }
     setProgress(value => stageProgressForEvent(event, value));
@@ -370,7 +386,7 @@ export function useTaskProcessing({ task, onTaskRefresh, subtitleStyle: provided
     if (event.message) setMessage(localizedTaskMessage(event, t));
     // Translation artifacts are ready before synthesis starts, even if dubbing
     // later fails. Refresh here as well as on terminal events.
-    if (route === 'dubbing' && ['pipeline_translated', 'pipeline_dubbing'].includes(event.status)) {
+    if (route === 'dubbing' && !manuscriptRevision && !event.dubbing_manuscript_ready && ['pipeline_translated', 'pipeline_dubbing'].includes(event.status)) {
       refresh().catch(() => {});
     }
     if (route === 'dubbing' && event.pipeline_status === 'completed' && !completionHandledRef.current) {
@@ -446,20 +462,22 @@ export function useTaskProcessing({ task, onTaskRefresh, subtitleStyle: provided
   };
 
   const startSubtitles = async ({ forceTranslate = false, reviewId = null } = {}) => {
-    if (await ensureTranslation(forceTranslate)) {
+    if (!originalOnly) {
+      if (await ensureTranslation(forceTranslate)) {
+        await refresh();
+        return false;
+      }
+      const reviewResponse = await fetch(`/api/tasks/${task.task_id}/translation-review`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target_lang: targetLang, review_id: reviewId }),
+      });
+      const review = await reviewResponse.json().catch(() => ({}));
+      if (!reviewResponse.ok) throw new Error(review.detail || 'Subtitle review failed');
+      if (!review.approved) {
+        pauseForReview(review); await refresh(); return false;
+      }
       await refresh();
-      return false;
     }
-    const reviewResponse = await fetch(`/api/tasks/${task.task_id}/translation-review`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ target_lang: targetLang, review_id: reviewId }),
-    });
-    const review = await reviewResponse.json().catch(() => ({}));
-    if (!reviewResponse.ok) throw new Error(review.detail || 'Subtitle review failed');
-    if (!review.approved) {
-      pauseForReview(review); await refresh(); return false;
-    }
-    await refresh();
     setProgress(100);
     setMessage(t('creatingSubtitleFile'));
     await createSubtitleFile();
@@ -467,7 +485,7 @@ export function useTaskProcessing({ task, onTaskRefresh, subtitleStyle: provided
       setCurrentStage('render');
       setProgress(0);
       setMessage(t('burningSubtitlesIntoVideo'));
-      const visibility = subtitleVisibility(subtitleContent, showSource, showTarget);
+      const visibility = burnSubtitleTracks(subtitleContent);
       const response = await fetch('/api/burn', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -490,7 +508,7 @@ export function useTaskProcessing({ task, onTaskRefresh, subtitleStyle: provided
 
   const startDubbing = async ({ forceTranslate = false, forceDub = false, reviewId = null } = {}) => {
     if (!voice) throw new Error(`${t('noVoiceAvailable')}: ${targetLang}`);
-    const visibility = subtitleVisibility(subtitleContent, showSource, showTarget, burn);
+    const visibility = burnSubtitleTracks(subtitleContent, burn);
     scope.startReconcileBaseline = {
       runId: task.pipeline_run_id || null,
       revision: Number.isSafeInteger(task.state_revision) ? task.state_revision : -1,
@@ -534,7 +552,8 @@ export function useTaskProcessing({ task, onTaskRefresh, subtitleStyle: provided
     setStatus('processing');
     setMessage(t('processing'));
     const hasTranslation = Boolean(task.translations?.[targetLang] || (task.target_lang === targetLang && task.translation_path));
-    const firstStage = forceTranslate || !hasTranslation ? 'translate' : route === 'dubbing' || forceDub ? 'dub' : burn ? 'render' : 'translate';
+    const firstStage = originalOnly ? (burn ? 'render' : '') :
+      forceTranslate || !hasTranslation ? 'translate' : route === 'dubbing' || forceDub ? 'dub' : burn ? 'render' : 'translate';
     const latestReviewId = scope.reviewRevision > (task?.state_revision ?? -1)
       ? scope.reviewId : task?.translation_reviews?.[targetLang]?.review_id || scope.reviewId;
     const reviewId = !forceTranslate && (status === 'awaiting_review' || task?.pipeline_status === 'awaiting_review')
@@ -546,7 +565,7 @@ export function useTaskProcessing({ task, onTaskRefresh, subtitleStyle: provided
       // workflows do not reach export (the old save point) until confirmation.
       const saved = await fetch(`/api/tasks/${task.task_id}/workflow-options`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...options, subtitle_style: subtitleStyle || options.subtitle_style,
+        body: JSON.stringify({ ...options, subtitle_content: subtitleContent, subtitle_style: subtitleStyle || options.subtitle_style,
           show_source: showSource ?? options.show_source, show_target: showTarget ?? options.show_target }),
       });
       const savedData = await saved.json().catch(() => ({}));
@@ -660,7 +679,9 @@ export function useTaskProcessing({ task, onTaskRefresh, subtitleStyle: provided
     requiredStages, retryFailedStage, route, run, running, startPending, cancelPending,
     cleanupWaiting: status === 'cancelling' || Boolean(task?.pipeline_cleanup_pending), setBurn, setEndNoteEnabled, setFormat,
     setRoute, setSpeed, setSubtitleContent, setVoice, speed, status,
-    subtitleContent, targetLang, ttsMode, onlineLanguages, voice, voiceError,
+    subtitleContent, subtitleStyle, showSource: showSource ?? options.show_source, showTarget: showTarget ?? options.show_target,
+    setSubtitleStyle: setters.subtitle_style, setShowSource: setters.show_source, setShowTarget: setters.show_target,
+    targetLang, ttsMode, onlineLanguages, voice, voiceError,
     videoOutput, setVideoOutput, videoPlan, videoPlanLoading, videoPlanError,
     ...displayState,
   };

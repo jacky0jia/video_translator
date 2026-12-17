@@ -12,9 +12,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from app.services.video_output import VideoOutputOptions, make_output_plan
 
+from app.services.dubbing_documents import Documents, digest
 from app.core.config import settings
 from app.core.history import history_manager
-from app.core.events import event_generator, emit_event, TASK_EVENT_FIELDS
+from app.core.events import event_generator, emit_event, TASK_EVENT_FIELDS, task_event_snapshot
 from app.core.file_security import contained_file
 from app.core.output_paths import to_output_url, output_reference_path
 from app.services.pipeline_service import pipeline_service
@@ -30,12 +31,30 @@ _TASK_EVENT_FIELDS = TASK_EVENT_FIELDS
 
 def _task_event_snapshot(task: dict) -> dict:
     """Return the persisted state needed to resume a live progress stream."""
-    return {key: task.get(key) for key in _TASK_EVENT_FIELDS}
+    return task_event_snapshot(task)
 
 
 def _to_url_path(file_path: Optional[str]) -> Optional[str]:
     """Convert an absolute output file path to a URL-friendly static path."""
     return to_output_url(file_path)
+
+
+def _serialize_independent_outputs(task: dict) -> None:
+    """Expose download URLs for nested artifacts, leaving stored paths intact."""
+    task['translation_subtitle_outputs'] = {
+        language: {kind: _to_url_path(path) for kind, path in outputs.items()}
+        for language, outputs in (task.get('translation_subtitle_outputs') or {}).items()
+    }
+    documents = copy.deepcopy(task.get('dubbing_documents') or {})
+    for state in documents.values():
+        for key in ('audio_path', 'video_path', 'raw_video_path'):
+            if state.get(key):
+                state[key] = _to_url_path(state[key])
+        if state.get('subtitle_outputs'):
+            state['subtitle_outputs'] = {
+                kind: _to_url_path(path) for kind, path in state['subtitle_outputs'].items()
+            }
+    task['dubbing_documents'] = documents
 
 
 def _video_url(task: dict) -> Optional[str]:
@@ -50,6 +69,11 @@ def _output_availability(task: dict) -> dict[str, bool]:
     """Inspect browser output references without altering persisted task state."""
     references = [task.get(key) for key in ('burn_path', 'dubbing_audio_path', 'dubbing_video_path')]
     references.extend((task.get('subtitle_outputs') or {}).values())
+    for outputs in (task.get("translation_subtitle_outputs") or {}).values():
+        references.extend(outputs.values())
+    for state in (task.get("dubbing_documents") or {}).values():
+        references.extend(state.get(key) for key in ("audio_path", "video_path", "raw_video_path"))
+        references.extend((state.get("subtitle_outputs") or {}).values())
     result = {}
     for reference in references:
         if not isinstance(reference, str) or not reference:
@@ -104,6 +128,20 @@ def _delete_output_file(url_or_path: Optional[str], deleted_files: Optional[list
 
 
 def _delete_subtitle_versions(task, deleted_files=None):
+    folder = settings.OUTPUT_DIR / "documents" / digest(task["task_id"])
+    if folder.is_dir() and folder.resolve().is_relative_to(settings.OUTPUT_DIR.resolve()):
+        shutil.rmtree(folder)
+    states = [version for state in (task.get("dubbing_documents") or {}).values() for version in [state, *state.get("versions", [])]]
+    for outputs in (task.get("translation_subtitle_outputs") or {}).values():
+        for value in outputs.values():
+            _delete_output_file(value, deleted_files)
+    for state in states:
+        for value in state.get("artifact_history", []):
+            _delete_output_file(value, deleted_files)
+        for field in ("audio_path", "video_path", "raw_video_path"):
+            _delete_output_file(state.get(field), deleted_files)
+        for value in (state.get("subtitle_outputs") or {}).values():
+            _delete_output_file(value, deleted_files)
     from app.services.subtitle_timing_versions import subtitle_version_paths
     for value in subtitle_version_paths(task):
         _delete_output_file(value, deleted_files)
@@ -155,7 +193,7 @@ class WorkflowOptions(BaseModel):
     subtitle_format: Literal['srt', 'vtt', 'ass'] = 'srt'
     burn_subtitles: bool = False
     end_note_enabled: bool = True
-    subtitle_content: Literal['translated', 'bilingual'] = 'translated'
+    subtitle_content: Literal['original', 'translated', 'bilingual'] = 'translated'
     voice: str = Field(default='', max_length=256)
     speed: float = Field(default=1, ge=0.25, le=4, allow_inf_nan=False)
     output_options: VideoOutputOptions = Field(default_factory=VideoOutputOptions)
@@ -260,6 +298,7 @@ async def list_tasks():
     tasks = history_manager.get_all_tasks()
     for task in tasks:
         task['output_availability'] = _output_availability(task)
+        _serialize_independent_outputs(task)
         task['video_url'] = _video_url(task)
         task["transcription_path"] = _to_url_path(task.get("transcription_path"))
         task["translation_path"] = _to_url_path(task.get("translation_path"))
@@ -286,6 +325,7 @@ async def get_task_details(task_id: str):
         raise HTTPException(status_code=404, detail="Task not found")
     task = copy.deepcopy(task)
     task['output_availability'] = _output_availability(task)
+    _serialize_independent_outputs(task)
     task['video_url'] = _video_url(task)
     task["transcription_path"] = _to_url_path(task.get("transcription_path"))
     task["translation_path"] = _to_url_path(task.get("translation_path"))
@@ -378,6 +418,9 @@ async def edit_segment(task_id: str, index: int, edit: SegmentEdit):
     if (pipeline_service.is_busy(task_id) or translation_busy(task_id)
             or task.get("dubbing_status") == "processing" or task.get("burn_status") == "processing"):
         raise HTTPException(status_code=409, detail="Pipeline is still processing or stopping")
+    for lang in set(task.get("translations") or {}) | {(task.get("target_lang") or "source") if task.get("translation_path") else "source"}:
+        Documents(history_manager, settings.OUTPUT_DIR).protect_legacy(task_id, lang)
+    task = history_manager.get_task(task_id)
     updated = []
     timing_edit = edit.start is not None or edit.end is not None
     if timing_edit:
@@ -455,7 +498,7 @@ async def edit_segment(task_id: str, index: int, edit: SegmentEdit):
             changes.update({"outputs_stale": True, "pipeline_status": "stale"})
             if task.get("status") == "completed":
                 changes["status"] = "transcribed"
-            if task.get("dubbing_status") == "completed":
+            if task.get("dubbing_status") == "completed" and not any(state.get("path") for state in (task.get("dubbing_documents") or {}).values()):
                 changes["dubbing_status"] = "stale"
             if task.get("burn_status") == "completed":
                 changes["burn_status"] = "stale"
@@ -464,6 +507,7 @@ async def edit_segment(task_id: str, index: int, edit: SegmentEdit):
     if not updated:
         raise HTTPException(status_code=400, detail="Nothing to update or index out of range")
 
+    history_manager.update_task(task_id, {"translation_subtitle_outputs": {}})
     if task.get("dubbing_review"):
         history_manager.update_task(task_id, {"dubbing_review": {**task["dubbing_review"], "needs_recheck": True}})
     if task.get("translation_reviews") and task.get("target_lang"):

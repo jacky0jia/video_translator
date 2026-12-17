@@ -1,3 +1,4 @@
+from app.services.dubbing_documents import Documents, DocumentConflict
 import json
 from pathlib import Path
 from typing import Optional
@@ -177,6 +178,8 @@ async def translate_transcription(
         if task_id:
             timing_updates = SubtitleTimingVersions(history_manager, settings.OUTPUT_DIR).include_generated_translation(
                 history_manager.get_task(task_id) or {}, target_lang, output_path, encoded_translation)
+        if task_id:
+            Documents(history_manager, settings.OUTPUT_DIR).protect_legacy(task_id, target_lang)
         output_path.write_bytes(encoded_translation)
 
         # 5. Update history if task_id is provided
@@ -202,6 +205,7 @@ async def translate_transcription(
                     "translation_path": str(output_path),
                     "target_lang": target_lang,
                     "translations": translations,
+                    "translation_subtitle_outputs": {**(task.get("translation_subtitle_outputs") or {}), target_lang: {}},
                     "translation_profiles": translation_profiles,
                     "pipeline_translation_targets": pipeline_translation_targets,
                     "translation_alignment_review": alignment_review,
@@ -251,6 +255,8 @@ async def export_subtitles(
     download: bool = Form(True),
     process_route: str = Form("subtitles"),
     burn_enabled: bool = Form(False),
+    document_context: str = Form("translation"),
+    target_lang: Optional[str] = Form(None),
 ):
     """
     Exports a transcription JSON to a specific subtitle format.
@@ -269,8 +275,12 @@ async def export_subtitles(
     if (task and not current_task_run(task_id)
             and (task.get("dubbing_status") == "processing" or task.get("burn_status") == "processing")):
         raise HTTPException(status_code=409, detail="Task is still processing or stopping")
-    if task and mode != "original" and task.get("translation_reviews"):
-        if not TranslationReviewService(history_manager).is_approved(task_id, task.get("target_lang")):
+    document_context = document_context if isinstance(document_context, str) else "translation"
+    target_lang = target_lang if isinstance(target_lang, str) else None
+    if document_context not in {"translation", "dubbing"}:
+        raise HTTPException(status_code=400, detail="Unknown document context")
+    if task and document_context == "translation" and mode != "original" and task.get("translation_reviews"):
+        if not TranslationReviewService(history_manager).is_approved(task_id, target_lang or task.get("target_lang")):
             raise HTTPException(status_code=409, detail="Review the current subtitles before exporting")
 
     # Resolve paths based on mode
@@ -280,11 +290,21 @@ async def export_subtitles(
     if task:
         if mode == "original" and task.get("transcription_path"):
             resolved_path = task["transcription_path"]
+        elif target_lang:
+            resolved_path = (task.get("translations") or {}).get(target_lang)
         elif task.get("translation_path"):
             resolved_path = task["translation_path"]
         if mode == "bilingual" and task.get("transcription_path"):
             original_path = task["transcription_path"]
 
+    selected_language = target_lang or (task or {}).get("target_lang") or "source"
+    if task and document_context == "dubbing":
+        documents = Documents(history_manager, settings.OUTPUT_DIR)
+        try:
+            bound_data = documents.result(task_id, selected_language, "dubbing", require_current=True)
+        except (DocumentConflict, KeyError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        resolved_path = documents.state(task, selected_language)["path"]
     path = _resolve_fs_path(resolved_path)
     if not path or not path.exists():
         raise HTTPException(status_code=404, detail="JSON file not found.")
@@ -292,7 +312,11 @@ async def export_subtitles(
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
-            result = TranscriptionResult(**data)
+            result = TranscriptionResult(**(bound_data if task and document_context == "dubbing" else data))
+            if task and document_context == 'dubbing' and mode == 'original':
+                if not all('source_text' in row for row in bound_data['segments']):
+                    raise HTTPException(400, 'Grouped source reference unavailable for this manuscript')
+                result = TranscriptionResult(**{**bound_data, 'segments': [{**row, 'text': row['source_text']} for row in bound_data['segments']]})
 
         original_result = None
         if original_path:
@@ -302,6 +326,13 @@ async def export_subtitles(
                     orig_data = json.load(f)
                     original_result = TranscriptionResult(**orig_data)
 
+        if task and document_context == "dubbing" and original_result:
+            if all('source_text' in row for row in bound_data['segments']):
+                original_result = TranscriptionResult(**{**bound_data, 'segments': [{**row, 'text': row['source_text']} for row in bound_data['segments']]})
+            for original, row in zip(original_result.segments, result.segments):
+                original.start, original.end = row.start, row.end
+        if document_context == "dubbing" and extra_json_paths:
+            raise HTTPException(status_code=400, detail="Dubbed exports require one matching document")
         # Load extra translations for multilingual export
         extra_results = []
         if extra_json_paths:
@@ -342,12 +373,28 @@ async def export_subtitles(
             suffix = "_multilingual"
         else:
             suffix = f"_{mode}" if mode in ("original", "bilingual") else ""
-        target_lang = task.get("target_lang", "") if task else ""
+        target_lang = selected_language
         filename = path.stem.replace("_translated", "").replace(f"_{target_lang}", "") + suffix
+        if task:
+            from uuid import uuid4
+            filename += "_" + document_context + "_" + selected_language + "_" + uuid4().hex
         out_path = subtitle_formatter.save_to_file(content, filename, ext)
 
         output_url = to_output_url(out_path)
         if task_id and task:
+            if document_context == "dubbing":
+                latest = documents.task(task_id)
+                state = documents.state(latest, selected_language)
+                if state["revision"] != documents.state(task, selected_language)["revision"]:
+                    raise HTTPException(status_code=409, detail="Document changed during export")
+                documents.publish(latest, selected_language, {**state,
+                    "subtitle_outputs": {**state.get("subtitle_outputs", {}), ext: str(out_path)},
+                    "exports_revision": state["revision"]})
+            else:
+                latest = history_manager.get_task(task_id)
+                outputs = dict(latest.get("translation_subtitle_outputs") or {})
+                outputs[selected_language] = {**outputs.get(selected_language, {}), ext: str(out_path)}
+                history_manager.update_task(task_id, {"translation_subtitle_outputs": outputs})
             subtitle_outputs = dict(task.get("subtitle_outputs") or {})
             subtitle_outputs[ext] = str(out_path)
             history_manager.update_task(

@@ -72,7 +72,8 @@ async def start_pipeline(request: PipelineRequest):
     try:
         if pipeline_service.is_busy(request.task_id) or translation_busy(request.task_id):
             raise RuntimeError("Pipeline already running")
-        if request.review_id and not request.force_translate:
+        manuscript_exists = bool((task.get("dubbing_documents") or {}).get(request.target_lang, {}).get("path"))
+        if request.review_id and not request.force_translate and request.target_lang != "source" and not manuscript_exists and pipeline_service._translate_stage is not None:
             TranslationReviewService(history_manager).approve(request.task_id, request.target_lang, request.review_id)
         pipeline_service.start(
             request.task_id,

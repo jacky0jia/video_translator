@@ -45,18 +45,31 @@ export function stageProgressForEvent(event, previous = 0) {
   return Number.isFinite(numeric) ? Math.max(0, Math.min(100, Math.round(numeric))) : previous;
 }
 
-export function completedStageIds(task, targetLang) {
+export function completedStageIds(task, targetLang, route = 'subtitles') {
   const completed = [];
   if (task?.transcription_path) completed.push('transcribe');
   const translated = task?.translations?.[targetLang]
     || (task?.target_lang === targetLang && task?.translation_path);
-  if (translated) completed.push('translate');
-  const dubbed = task?.dubbing_status === 'completed'
+  const document = task?.dubbing_documents?.[targetLang];
+  const manuscript = document?.path;
+  const available = path => Boolean(path) && task?.output_availability?.[path] !== false;
+  const boundDubbed = manuscript && document.audio_id && document.speech && document.nominal
+    && document.audio_speech === document.speech && document.audio_nominal === document.nominal
+    && available(document.audio_path) && (available(document.raw_video_path) || available(document.video_path));
+  const legacyDubbed = !manuscript && task?.dubbing_status === 'completed'
     && (!task?.dubbing_target_lang || task.dubbing_target_lang === targetLang)
     && (task?.dubbing_audio_path || task?.dubbing_video_path);
+  const dubbed = boundDubbed || legacyDubbed;
+  // Legacy completed dubbing is evidence too; a subtitle translation alone
+  // cannot claim that the independent spoken translation has been generated.
+  if (route === 'dubbing' ? manuscript || dubbed : translated) completed.push('translate');
   if (dubbed) completed.push('dub');
-  const rendered = (task?.burn_status === 'completed' && task?.burn_path)
-    || (dubbed && (task?.dubbing_burn_subtitles === true || task?.dubbing_end_note_enabled === true) && task?.dubbing_video_path);
+  const boundRendered = boundDubbed && task?.burn_status === 'completed'
+    && available(document.video_path) && document.video_path !== document.raw_video_path;
+  const originalRendered = task?.burn_status === 'completed' && available(task?.burn_path);
+  const legacyRendered = legacyDubbed
+    && (task?.dubbing_burn_subtitles === true || task?.dubbing_end_note_enabled === true) && task?.dubbing_video_path;
+  const rendered = route === 'dubbing' ? boundRendered || legacyRendered : originalRendered || legacyRendered;
   if (rendered) completed.push('render');
   return completed;
 }
@@ -155,10 +168,10 @@ export function retryPlanForFailure(failedStage, failureMessage, route) {
   return { resume: true };
 }
 
-export function subtitleVisibility(subtitleContent, showSource, showTarget, burn = true) {
+export function burnSubtitleTracks(subtitleContent, burn = true) {
   return {
-    show_source: Boolean(burn && subtitleContent === 'bilingual' && showSource),
-    show_target: Boolean(burn && showTarget),
+    show_source: Boolean(burn && ['original', 'bilingual'].includes(subtitleContent)),
+    show_target: Boolean(burn && subtitleContent !== 'original'),
   };
 }
 

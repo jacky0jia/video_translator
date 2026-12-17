@@ -10,6 +10,7 @@ import tempfile
 import wave
 
 from app.core.config import settings
+from app.services.tts.audio import has_runaway_pause
 
 logger = logging.getLogger(__name__)
 
@@ -88,9 +89,14 @@ class SpeechCache:
         try:
             with wave.open(io.BytesIO(audio), "rb") as wav:
                 frames = wav.getnframes()
+                if self.context.get('provider') == 'qwen' and abs(frames / wav.getframerate() - 20.48) <= 0.01:
+                    return False
+                pcm = wav.readframes(frames)
                 return (wav.getnchannels() == 1 and wav.getsampwidth() == 2
                         and wav.getframerate() == self.sample_rate and frames > 0
-                        and len(wav.readframes(frames)) == frames * 2)
+                        and len(pcm) == frames * 2
+                        and (self.context.get('provider') != 'qwen'
+                             or not has_runaway_pause(pcm, self.sample_rate)))
         except (OSError, EOFError, wave.Error):
             return False
 

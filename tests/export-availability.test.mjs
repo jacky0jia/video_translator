@@ -95,3 +95,15 @@ test('literal URL fragments do not enable a preview of a different file', () => 
   assert.equal(links(html), 0);
   assert.equal(disabled(html), 2);
 });
+
+
+test('independent dubbing exports remain visible on original workflow and stale files are disabled', () => {
+  const path = '/static/output/independent.srt';
+  const document = {revision:'r2',exports_revision:'r1',audio_id:'a',speech:'s',audio_speech:'s',nominal:'n',audio_nominal:'n',subtitle_outputs:{srt:path}};
+  const html = render({task_id:'independent',last_process_route:'subtitles',dubbing_documents:{Chinese:document},output_availability:{[path]:true}});
+  assert.match(html,/Chinese Dubbing manuscript/);
+  assert.match(html,/Outdated/);
+  assert.equal(links(html),0);
+  const current = render({task_id:'independent',dubbing_documents:{Chinese:{...document,exports_revision:'r2'}},output_availability:{[path]:true}});
+  assert.equal(links(current),1);
+});

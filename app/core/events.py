@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 from typing import Dict, Any, Optional, Callable
@@ -20,7 +21,21 @@ TASK_EVENT_FIELDS = (
 
 
 def task_event_snapshot(task: dict) -> dict:
-    return {key: task.get(key) for key in TASK_EVENT_FIELDS}
+    snapshot = {key: task.get(key) for key in TASK_EVENT_FIELDS}
+    snapshot['dubbing_manuscript_revisions'] = {
+        language: state['revision'] for language, state in (task.get('dubbing_documents') or {}).items()
+        if isinstance(state, dict) and state.get('path') and state.get('revision')
+    }
+    fields = ('revision', 'audio_id', 'speech', 'nominal', 'audio_speech',
+              'audio_nominal', 'audio_path', 'raw_video_path', 'video_path',
+              'timing', 'exports_revision', 'subtitle_outputs')
+    snapshot['dubbing_artifact_revisions'] = {
+        language: hashlib.sha256(json.dumps([state.get(field) for field in fields],
+            sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        for language, state in (task.get('dubbing_documents') or {}).items()
+        if isinstance(state, dict) and state.get('path')
+    }
+    return snapshot
 
 
 def _revision(data: dict):
@@ -69,6 +84,21 @@ def _deliver(queue: asyncio.Queue, task_id: str, data: Dict[str, Any]) -> None:
         logger.warning("SSE queue full for task %s; replacing stale event", task_id)
         queue.get_nowait()
         queue.put_nowait(data)
+
+
+def emit_persisted_event(task_id: str, task: dict, *, history=None, **extra) -> None:
+    """Broadcast an owned CAS snapshot without another history write."""
+    run = current_task_run(task_id)
+    if run:
+        with run.lock:
+            if history is None:
+                from app.core.history import history_manager
+                history = history_manager
+            latest = history.get_task(task_id)
+            if run.accepts(task) and run.accepts(latest) and _revision(latest) == _revision(task):
+                _emit_event(task_id, {**task_event_snapshot(task), **extra})
+        return
+    _emit_event(task_id, {**task_event_snapshot(task), **extra})
 
 
 def emit_event(task_id: str, data: Dict[str, Any]) -> None:

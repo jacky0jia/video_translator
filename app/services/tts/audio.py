@@ -48,3 +48,25 @@ def normalized_wav_result(audio: bytes, expected_sample_rate: int) -> TTSSynthes
         channels=channels,
         duration_seconds=frames / sample_rate if sample_rate else None,
     )
+
+
+def has_runaway_pause(pcm: bytes, rate: int) -> bool:
+    """Reject unusually long low-level noise between two voiced spans of one Qwen call."""
+    if rate < 50 or len(pcm) < 2 * rate * 4:
+        return False
+    import numpy as np
+
+    step = rate // 50
+    samples = np.frombuffer(pcm, dtype='<i2')
+    frames = samples[:len(samples) // step * step].reshape(-1, step)
+    rms = np.sqrt(np.mean(frames.astype(float) ** 2, axis=1))
+    # A relative gate protects quiet voices. The absolute ceiling is about -40 dBFS.
+    voice = float(np.percentile(rms, 90))
+    threshold = min(328., voice * .12)
+    quiet = rms < threshold
+    spans = np.flatnonzero(np.diff(np.r_[False, quiet, False])).reshape(-1, 2)
+    minimum = max(4 * rate / step, len(rms) * .30)
+    return any(right - left >= minimum
+               and np.count_nonzero(rms[:left] >= voice * .5) >= 10
+               and np.count_nonzero(rms[right:] >= voice * .5) >= 10
+               for left, right in spans)

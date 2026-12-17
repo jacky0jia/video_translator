@@ -15,6 +15,7 @@ from app.core.history import history_manager
 from app.core.task_run import TaskRun, current_task_run, task_run_scope
 from app.services.translation_review_service import TranslationReviewService, translation_busy
 from app.services.dubbing_review import dubbing_review_record
+from app.services.dubbing_documents import Documents
 
 logger = logging.getLogger(__name__)
 
@@ -129,14 +130,25 @@ class PipelineService:
     ) -> bool:
         # Completed tracks made with the cache must also match the current
         # engine/model/assets. Legacy outputs retain their existing behavior.
+        state = (task.get("dubbing_documents") or {}).get(target_lang, {})
+        if state.get("path") and ((state.get("audio_speech"), state.get("audio_nominal")) != (state.get("speech"), state.get("nominal"))):
+            return False
         if task.get("dubbing_provider_signature"):
             from app.services.tts.registry import resolve_tts_route
             from app.services.tts.speech_cache import synthesis_signature
             provider = resolve_tts_route(settings.TTS_MODE, target_lang).provider_id
             if task["dubbing_provider_signature"] != synthesis_signature(provider):
                 return False
+        recovered_render_failure = (
+            task.get("failed_stage") == "pipeline_rendering" and bool(state.get("audio_id"))
+            and bool(state.get("path") and state.get("speech") and state.get("nominal"))
+            and cls._artifact_exists(state.get("audio_path"))
+            and cls._artifact_exists(state.get("raw_video_path"))
+            and cls._artifact_path(state.get("audio_path")) == cls._artifact_path(task.get("dubbing_audio_path"))
+            and cls._artifact_path(state.get("raw_video_path")) == cls._artifact_path(task.get("dubbing_raw_video_path"))
+        )
         return (
-            task.get("dubbing_status") == "completed" and not task.get("dubbing_review")
+            (task.get("dubbing_status") == "completed" or recovered_render_failure) and not task.get("dubbing_review")
             and task.get("dubbing_target_lang") == target_lang
             and task.get("dubbing_voice") == voice
             and abs(float(task.get("dubbing_speed", -1)) - float(speed)) < 0.0001
@@ -160,25 +172,37 @@ class PipelineService:
             task_id=task_id, pipeline=True,
         )
 
-    async def _default_export(self, task_id: str, target_lang: str, subtitle_format: str) -> None:
+    async def _default_export(self, task_id: str, target_lang: str, subtitle_format: str, document_context="translation") -> None:
         import json
         from app.core.schemas import TranscriptionResult
         from app.services.formatter_service import subtitle_formatter
 
         task = history_manager.get_task(task_id) or {}
-        translation_path = (task.get("translations") or {}).get(target_lang)
+        documents = Documents(history_manager, settings.OUTPUT_DIR)
+        document_state = documents.state(task, target_lang)
+        dubbed = document_context == "dubbing"
+        translation_path = document_state.get("path") if dubbed else (task.get("transcription_path") if target_lang == "source" else (task.get("translations") or {}).get(target_lang))
         if not translation_path or not Path(translation_path).exists():
             raise RuntimeError("Translation did not produce an exportable subtitle source")
         with open(translation_path, "r", encoding="utf-8") as source:
-            result = TranscriptionResult(**json.load(source))
+            data = json.load(source)
+            result = TranscriptionResult(**(documents.result(task_id, target_lang, "dubbing", require_current=True) if dubbed else data))
         ext = subtitle_format.lower()
         content = {
             "srt": subtitle_formatter.to_srt,
             "vtt": subtitle_formatter.to_vtt,
             "ass": subtitle_formatter.to_ass,
         }[ext](result)
-        output_name = f"{Path(translation_path).stem}_{task_id}"
+        output_name = f"{Path(translation_path).stem}_{task_id}_{uuid4().hex}"
         output_path = subtitle_formatter.save_to_file(content, output_name, ext)
+        if dubbed:
+            documents.publish(task, target_lang, {**document_state,
+                "subtitle_outputs": {**document_state.get("subtitle_outputs", {}), ext: str(output_path)},
+                "exports_revision": document_state["revision"]})
+        else:
+            outputs = dict(task.get("translation_subtitle_outputs") or {})
+            outputs[target_lang] = {**outputs.get(target_lang, {}), ext: str(output_path)}
+            history_manager.update_task(task_id, {"translation_subtitle_outputs": outputs})
         subtitle_outputs = dict(task.get("subtitle_outputs") or {})
         subtitle_outputs[ext] = str(output_path)
         history_manager.update_task(
@@ -198,29 +222,29 @@ class PipelineService:
         task = history_manager.get_task(task_id) or {}
         request = task.get("compression_request") or {}
         source_path = Path(task.get("transcription_path") or "")
-        translation_path = Path((task.get("translations") or {}).get(target_lang) or "")
+        documents = Documents(history_manager, settings.OUTPUT_DIR)
+        translation_path = Path(documents.ensure(task_id, target_lang))
         if not source_path.is_file() or not translation_path.is_file():
             raise RuntimeError("压缩前的转录或译文文件已丢失；原译文未修改")
         source = TranscriptionResult(**json.loads(source_path.read_text(encoding="utf-8")))
         current = TranscriptionResult(**json.loads(translation_path.read_text(encoding="utf-8")))
+        manuscript_data = json.loads(translation_path.read_text(encoding='utf-8'))
+        if all('source_text' in row for row in manuscript_data['segments']):
+            source = current.model_copy(update={'segments': [row.model_copy(update={'text': raw['source_text']}) for row, raw in zip(current.segments, manuscript_data['segments'])]})
+        view = documents.read(task_id, target_lang, "dubbing")
         compressed, changed = await translation_service.compress_for_dubbing(
             source, current, request.get("segment_indices") or [], target_lang, task_id
         )
         attempt = int(task.get("compression_attempts") or 0) + 1
-        settings.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-        output_path = settings.OUTPUT_DIR / f"{translation_path.stem}_compact_{attempt}.json"
-        output_path.write_text(compressed.model_dump_json(indent=4), encoding="utf-8")
-        translations = dict(task.get("translations") or {})
-        translations[target_lang] = str(output_path)
+        documents.save(task_id, target_lang, "dubbing", view["revision"],
+                       [dict(index=i, target_text=row.text) for i, row in enumerate(compressed.segments)])
         revisions = list(task.get("compression_revisions") or [])
         revisions.append({"previous_path": str(translation_path),
-                          "compressed_path": str(output_path), "changed_indices": changed})
-        history_manager.update_task(task_id, {
-            "translation_path": str(output_path), "translations": translations,
-            "subtitle_outputs": {}, "compression_attempts": attempt,
+                          "compressed_path": documents.state(documents.task(task_id), target_lang)["path"],
+                          "changed_indices": changed})
+        history_manager.update_task(task_id, {"compression_attempts": attempt,
             "compression_revisions": revisions, "compression_request": None,
-            "dubbing_review": {**task["dubbing_review"], "needs_recheck": True} if task.get("dubbing_review") else None,
-        })
+            "dubbing_review": {**task["dubbing_review"], "needs_recheck": True} if task.get("dubbing_review") else None})
 
     async def _default_burn(
         self,
@@ -284,12 +308,19 @@ class PipelineService:
                 await stage(task_id, task)
 
             task = history_manager.get_task(task_id) or {}
-            translation_path = (task.get("translations") or {}).get(target_lang)
+            translation_path = task.get("transcription_path") if target_lang == "source" else (task.get("translations") or {}).get(target_lang)
+            source_driven = self._translate_stage is None and self._dub_stage is None
+            if source_driven and force_translate:
+                from app.services.dubbing_manuscript import generate_from_source
+                documents = Documents(history_manager, settings.OUTPUT_DIR)
+                await generate_from_source(documents, task_id, target_lang, documents.state(task, target_lang).get('revision', '0'))
             regenerated = False
             if (
-                force_translate
+                not source_driven and (
+                (force_translate and target_lang != "source")
                 or not translation_path
                 or not Path(translation_path).exists()
+                )
             ):
                 self._set_stage(task_id, "pipeline_translating", "正在翻译...", 40)
                 stage = self._translate_stage or self._default_translate
@@ -301,7 +332,8 @@ class PipelineService:
                 await self._compress_translation(task_id, target_lang)
                 regenerated = True
 
-            if self._review_translation(task_id, target_lang, regenerated=regenerated):
+            manuscript_exists = bool(Documents(history_manager, settings.OUTPUT_DIR).state(history_manager.get_task(task_id), target_lang).get("path"))
+            if not source_driven and target_lang != "source" and not manuscript_exists and self._review_translation(task_id, target_lang, regenerated=regenerated):
                 return
 
             task = history_manager.get_task(task_id) or {}
@@ -313,13 +345,17 @@ class PipelineService:
                 await stage(task_id, target_lang, subtitle_format)
 
             task = history_manager.get_task(task_id) or {}
-            if force_translate or force_dub or not self._can_reuse_dubbing(task, target_lang, voice, speed):
+            if force_dub or not self._can_reuse_dubbing(task, target_lang, voice, speed):
                 self._set_stage(task_id, "pipeline_dubbing", "正在配音并合并视频...", 75)
                 stage = self._dub_stage or self._default_dub
                 await stage(task_id, target_lang, voice, speed)
 
             task = history_manager.get_task(task_id) or {}
-            raw_video_value = task.get("dubbing_raw_video_path") or task.get("dubbing_video_path")
+            if self._export_stage is None and Documents(history_manager, settings.OUTPUT_DIR).state(task, target_lang).get("audio_id"):
+                await self._default_export(task_id, target_lang, subtitle_format, "dubbing")
+                task = history_manager.get_task(task_id) or {}
+            document_state = Documents(history_manager, settings.OUTPUT_DIR).state(task, target_lang)
+            raw_video_value = document_state.get("raw_video_path") or task.get("dubbing_raw_video_path") or task.get("dubbing_video_path")
             raw_video = self._artifact_path(raw_video_value)
             if not self._artifact_exists(raw_video_value):
                 raise RuntimeError("Dubbing did not produce a non-empty video output")
@@ -432,7 +468,9 @@ class PipelineService:
                 "status": "failed", "pipeline_status": "failed",
                 "message": self._error_message(exc, task),
                 "failed_stage": task.get("pipeline_stage"),
-                "dubbing_status": "failed", "compression_request": None,
+                "dubbing_status": ("completed" if task.get("pipeline_stage") == "pipeline_rendering"
+                                   and self._can_reuse_dubbing(task, target_lang, voice, speed) else "failed"),
+                "compression_request": None,
             }
             history_manager.update_task(task_id, data)
             emit_event(task_id, data)
@@ -478,12 +516,15 @@ class PipelineService:
             "pipeline_stage": None, "gpu_stage": None,
             "message": "正在启动流水线...", "progress_percent": 0,
             "failed_stage": None, "cancelled_stage": None,
-            "pipeline_run_id": run.run_id,
+            "pipeline_run_id": run.run_id, "direct_dubbing_request": None,
             "pipeline_cleanup_pending": False,
             "last_process_route": "dubbing", "last_subtitle_format": subtitle_format.lower(),
             "dubbing_burn_subtitles": burn_subtitles, "last_end_note_enabled": end_note_enabled,
             "video_output_options": dict(output_options or {}),
         }
+        if persisted.get("failed_stage") == "pipeline_rendering" and self._can_reuse_dubbing(persisted, target_lang, voice, speed):
+            # Repair old snapshots before clearing their failed-stage evidence.
+            starting["dubbing_status"] = "completed"
         state = history_manager.update_task(task_id, starting)
         if isinstance(state, dict):
             starting["state_revision"] = state["state_revision"]

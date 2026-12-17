@@ -9,8 +9,11 @@ from typing import Any, Dict, Optional, Tuple
 
 from app.core.config import settings
 from app.core.output_paths import to_output_url
+from app.services.dub_subtitle_alignment import corrected_result
+from app.services.dubbing_documents import Documents, DocumentConflict
+from uuid import uuid4
 from app.core.history import history_manager
-from app.core.events import emit_event
+from app.core.events import emit_event, task_event_snapshot
 from app.core.schemas import TranscriptionResult
 from app.services.formatter_service import subtitle_formatter
 from app.services.video_encoding import encode_args, select_encoder
@@ -130,17 +133,28 @@ class VideoBurnService:
 
         if show_target:
             trans_path = None
-            if target_lang and task.get("translations"):
-                trans_path = task["translations"].get(target_lang)
-            if not trans_path:
+            if target_lang:
+                trans_path = (task.get("transcription_path") if target_lang == "source"
+                              else (task.get("translations") or {}).get(target_lang))
+            else:
                 trans_path = task.get("translation_path")
-            if not trans_path and task.get("translations"):
-                trans_path = list(task["translations"].values())[0]
+                if not trans_path and task.get("translations"):
+                    trans_path = next(iter(task["translations"].values()))
             if trans_path:
                 logger.info(f"Loading target subtitle from {trans_path}")
                 result = self._load_transcription(trans_path)
                 if result:
                     logger.info(f"Target subtitle loaded: {len(result.segments)} segments")
+
+        if dubbed and (show_source or show_target):
+            language = target_lang or task.get("dubbing_target_lang") or task.get("target_lang") or "source"
+            data = Documents(history_manager, settings.OUTPUT_DIR).result(task["task_id"], language, "dubbing", require_current=True)
+            result = TranscriptionResult(**data) if show_target else None
+            if show_source:
+                if all('source_text' in row for row in data['segments']):
+                    original_result = TranscriptionResult(**{**data, 'segments': [{**row, 'text': row['source_text']} for row in data['segments']]})
+                for original, row in zip(original_result.segments, data["segments"]):
+                    original.start, original.end = row["start"], row["end"]
 
         if not result and not original_result and not end_note_enabled:
             raise ValueError("No subtitle data available for burn-in")
@@ -229,11 +243,35 @@ class VideoBurnService:
         if not task:
             raise ValueError("Task not found")
 
+        documents = Documents(history_manager, settings.OUTPUT_DIR)
+        language = target_lang or task.get("dubbing_target_lang") or task.get("target_lang") or "source"
+        run = None
+        if output_field == "dubbing_video_path":
+            documents.result(task_id, language, "dubbing", require_current=True)
+            run = documents.begin_render(task_id, language)
+            bound_video = run.get("raw_video_path")
+            if not bound_video or (video_path_override and Path(video_path_override).resolve() != Path(bound_video).resolve()):
+                raise DocumentConflict("Render video does not match captured audio")
+            video_path_override = bound_video
+        def publish_fields(fields):
+            if run:
+                return documents.render_status(task_id, language, run, fields)
+            else:
+                return history_manager.update_task(task_id, fields)
+        def publish_video(url, profile):
+            fields = {"burn_status": "completed", output_field: url, "output_video_profile": profile}
+            if run:
+                # Register the file FFmpeg wrote, not its once-encoded browser URL.
+                documents.render_status(task_id, language, run, fields, video=output_path)
+            else:
+                history_manager.update_task(task_id, fields)
         video_path = video_path_override or task.get("upload_path") or task.get("source_path")
         if not video_path:
             raise ValueError("Source video path not found")
 
         video_path_obj = Path(video_path)
+        if output_field == "dubbing_video_path" and to_output_url(video_path_obj) != task.get("dubbing_raw_video_path"):
+            task = {**task, "dub_subtitle_alignment": None}
         if not video_path_obj.exists():
             raise ValueError("Source video file not found")
 
@@ -249,7 +287,7 @@ class VideoBurnService:
                 if original.is_file():
                     profile_path = original
             source_profile = self._probe_video_profile(profile_path)
-            history_manager.update_task(task_id, {"source_video_profile": source_profile})
+            publish_fields({"source_video_profile": source_profile})
             plan = (make_output_plan(self.ffmpeg_path, source_profile, output_options)
                     if output_options is not None else select_encoder(self.ffmpeg_path, source_profile))
             video_width, video_height = plan.get('width', source_profile['width']), plan.get('height', source_profile['height'])
@@ -259,19 +297,19 @@ class VideoBurnService:
             )
 
             stem = Path(task["filename"]).stem
-            ts = time.strftime("%Y%m%d_%H%M%S")
+            ts = uuid4().hex
             suffix = ("dubbed_subtitled" if show_source or show_target else "dubbed_endnote") if output_field == "dubbing_video_path" else "burned"
             output_name = f"{stem}_{suffix}_{ts}.mp4"
             output_path = settings.OUTPUT_DIR / output_name
             settings.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
             encoding_args = encode_args(plan['encoder'], plan['bitrate'])
-            history_manager.update_task(task_id, {'video_encoding': plan})
+            publish_fields({'video_encoding': plan})
             def encoding_event(progress):
                 event = {'status': 'burning', 'message': 'software_encoding' if plan['software'] else 'source_codec_encoding',
                         'video_codec': plan['codec'].upper(), 'video_encoder': plan['encoder'],
                         'target_lang': lang_display, 'progress': progress}
-                history_manager.update_task(task_id, {**event, 'progress_percent': progress})
-                return event
+                saved = publish_fields({**event, 'progress_percent': progress})
+                return {**(task_event_snapshot(saved) if isinstance(saved, dict) else {}), **event}
             output_args = self._video_output_args(source_profile)
             def video_filter():
                 scale = (f"scale={video_width}:{video_height}," if
@@ -284,7 +322,7 @@ class VideoBurnService:
                 encoding_args,
             )
             cmd = [
-                self.ffmpeg_path, "-y", "-i", str(video_path_obj),
+                self.ffmpeg_path, "-y", "-nostats", "-progress", "pipe:2", "-i", str(video_path_obj),
                 "-vf", video_filter(),
                 *encoding_args,
                 *output_args,
@@ -294,7 +332,7 @@ class VideoBurnService:
 
             logger.info(f"Starting burn for task {task_id}: {' '.join(cmd)}")
 
-            history_manager.update_task(task_id, {"burn_status": "processing"})
+            publish_fields({"burn_status": "processing"})
             emit_event(task_id, encoding_event(0))
 
             process = subprocess.Popen(
@@ -340,10 +378,10 @@ class VideoBurnService:
                             task, show_source, show_target, style, temp_dir, target_lang, video_width, video_height,
                             end_note_enabled, source_profile.get('duration') or 0, output_field == 'dubbing_video_path',
                         )
-                    history_manager.update_task(task_id, {'video_encoding': plan})
+                    publish_fields({'video_encoding': plan})
                     emit_event(task_id, encoding_event(0))
                     cmd = [
-                        self.ffmpeg_path, "-y", "-i", str(video_path_obj),
+                        self.ffmpeg_path, "-y", "-nostats", "-progress", "pipe:2", "-i", str(video_path_obj),
                         "-vf", video_filter(),
                         *encode_args(plan['encoder'], plan['bitrate']),
                         *output_args,
@@ -367,13 +405,12 @@ class VideoBurnService:
                         if source_profile["probed"] and output_profile["probed"] and (output_profile["width"], output_profile["height"]) != (video_width, video_height):
                             raise RuntimeError("Rendered video resolution differs from the source")
                         download_url = self._to_download_url(output_path)
-                        history_manager.update_task(task_id, {"burn_status": "completed", output_field: download_url,
-                                                              "output_video_profile": output_profile})
+                        publish_video(download_url, output_profile)
                         emit_event(task_id, {"status": "burning_completed", "message": "completed", "target_lang": lang_display, "progress": 100})
                         logger.info(f"Burn completed (fallback) for task {task_id}: {output_path}")
                         return download_url
                 logger.error(f"FFmpeg burn failed: {err}")
-                history_manager.update_task(task_id, {"burn_status": "failed", "burn_error": err})
+                publish_fields({"burn_status": "failed", "burn_error": err})
                 emit_event(task_id, {"status": "burning_failed", "message": "failed", "target_lang": lang_display, "progress": 0})
                 raise RuntimeError(f"FFmpeg burn failed: {err}")
 
@@ -381,15 +418,16 @@ class VideoBurnService:
             if source_profile["probed"] and output_profile["probed"] and (output_profile["width"], output_profile["height"]) != (video_width, video_height):
                 raise RuntimeError("Rendered video resolution differs from the source")
             download_url = self._to_download_url(output_path)
-            history_manager.update_task(task_id, {"burn_status": "completed", output_field: download_url,
-                                                  "output_video_profile": output_profile})
+            publish_video(download_url, output_profile)
             emit_event(task_id, {"status": "burning_completed", "message": "completed", "target_lang": lang_display, "progress": 100})
             logger.info(f"Burn completed for task {task_id}: {output_path}")
             return download_url
 
+        except DocumentConflict:
+            raise
         except Exception as e:
             logger.exception(f"Burn failed for task {task_id}")
-            history_manager.update_task(task_id, {"burn_status": "failed", "burn_error": str(e)})
+            publish_fields({"burn_status": "failed", "burn_error": str(e)})
             emit_event(task_id, {"status": "burning_failed", "message": "failed", "target_lang": lang_display, "progress": 0})
             raise
         finally:

@@ -35,11 +35,12 @@ def test_standalone_dubbing_success_persists_and_emits_completed_snapshot(standa
 
     def complete(*_args):
         saved = history.update_task(task_id, {
+            "status": "completed", "progress_percent": 100,
             "dubbing_status": "completed",
             "dubbing_audio_path": "audio.wav",
             "dubbing_video_path": "video.mp4",
         })
-        events.emit_event(task_id, {"status": "dubbing_completed", "message": "配音完成", "progress": 100})
+        events.emit_event(task_id, events.task_event_snapshot(saved))
         return saved
 
     monkeypatch.setattr(api.dubbing_service, "dub", complete)

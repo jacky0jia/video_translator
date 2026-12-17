@@ -12,8 +12,8 @@ import { useI18n } from './contexts/I18nContext';
 import { useTheme } from './contexts/ThemeContext';
 import { createTaskRequestScope } from './utils/taskRequestScope';
 import { acceptTaskState, olderTaskState } from './utils/taskStateVersion';
-import { useTaskScope } from './hooks/useTaskScope';
-import { useWorkflowOptions } from './hooks/useWorkflowOptions';
+import { useTaskProcessing } from './hooks/useTaskProcessing';
+import { burnSubtitleTracks } from './hooks/taskProcessingState';
 
 const ACTIVE_STATUSES = new Set([
   'pending', 'extracting_audio', 'waiting_for_gpu', 'switching_model', 'transcribing',
@@ -44,10 +44,6 @@ export default function App() {
   const [listeningTaskId, setListeningTaskId] = useState(null);
   const [highlightTaskId, setHighlightTaskId] = useState(null);
   const [mobilePage, setMobilePage] = useState('preview');
-  const previewScope = useTaskScope(currentTask?.task_id);
-  const { options: previewOptions, setters: previewSetters } = useWorkflowOptions(previewScope, currentTask);
-  const { subtitle_style: subtitleStyle, show_source: showSource, show_target: showTarget } = previewOptions;
-  const { subtitle_style: setSubtitleStyle, show_source: setShowSource, show_target: setShowTarget } = previewSetters;
   const requestScope = useRef(null);
   if (!requestScope.current) requestScope.current = createTaskRequestScope();
   const uploadPlaceholder = useRef(null);
@@ -98,6 +94,11 @@ export default function App() {
     // A background completion must never navigate to its originating task.
     await Promise.all([fetchTasks(), readSelectedTask(taskId)]);
   }, [fetchTasks, readSelectedTask]);
+
+  const processing = useTaskProcessing({ task: currentTask, onTaskRefresh: refreshTask });
+  const { burn, route, subtitleContent, subtitleStyle, setSubtitleStyle,
+    showSource, showTarget, setShowSource, setShowTarget, setSubtitleContent } = processing;
+  const burnTracks = burnSubtitleTracks(subtitleContent, burn);
 
   useTaskSSE(listeningTaskId, event => {
     requestScope.current.invalidateList();
@@ -174,10 +175,19 @@ export default function App() {
               }} highlightTaskId={highlightTaskId} selectedTaskId={currentTask?.task_id} />
             </aside>
 
-            <section data-page="preview" className={`${pageVisible('preview')} min-w-0`}><VideoPreview task={currentTask} subtitleStyle={subtitleStyle} onSubtitleStyleChange={setSubtitleStyle} showSource={showSource} showTarget={showTarget} onShowSourceChange={setShowSource} onShowTargetChange={setShowTarget} onTaskRefresh={refreshTask} /></section>
+            <section data-page="preview" className={`${pageVisible('preview')} min-w-0`}>
+              <VideoPreview previewRoute={route} task={currentTask} subtitleStyle={subtitleStyle}
+                onSubtitleStyleChange={setSubtitleStyle} showSource={burn ? burnTracks.show_source : showSource}
+                showTarget={burn ? burnTracks.show_target : showTarget}
+                onShowSourceChange={burn ? checked => setSubtitleContent(checked ? 'bilingual' : 'translated') : setShowSource}
+                onShowTargetChange={burn
+                  ? route === 'subtitles' ? checked => setSubtitleContent(checked ? 'bilingual' : 'original') : undefined
+                  : setShowTarget}
+                burnEnabled={burn} burnContentDisabled={processing.running} onTaskRefresh={refreshTask} />
+            </section>
 
             <aside className={`${rightVisible} min-w-0 flex-col gap-3 lg:max-h-[calc(100vh-7.5rem)] lg:overflow-y-auto`}>
-              <div data-page="process" className={mobilePage === 'export' ? 'hidden lg:block' : 'block'}><ControlPanel task={currentTask} onTaskRefresh={refreshTask} subtitleStyle={subtitleStyle} showSource={showSource} showTarget={showTarget} onNavigate={setMobilePage} /></div>
+              <div data-page="process" className={mobilePage === 'export' ? 'hidden lg:block' : 'block'}><ControlPanel task={currentTask} processing={processing} onNavigate={setMobilePage} /></div>
               <div data-page="export" className={mobilePage === 'process' ? 'hidden lg:block' : 'block'}><ExportPanel task={currentTask} onNavigate={setMobilePage} /></div>
             </aside>
           </main>

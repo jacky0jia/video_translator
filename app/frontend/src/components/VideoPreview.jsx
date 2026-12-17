@@ -10,7 +10,20 @@ import { subtitleReviewRows } from '../utils/subtitleReview';
 import { transcriptionReview } from '../utils/transcriptionReview';
 import { dubbingReviewView, dubbingIssueMessage } from '../utils/dubbingReview';
 import { useSubtitleDocument } from '../hooks/useSubtitleDocument';
+
+
+import { dubbingLanguages, selectedDubbingLanguage } from '../utils/dubbingLanguages';
+import { useIndependentDocument } from '../hooks/useIndependentDocument';
 import SubtitleTimingNotice from './SubtitleTimingNotice';
+
+function documentTaskBusy(task) {
+  const finished = task?.status === 'dubbing' ? ['completed','failed','cancelled'].includes(task?.dubbing_status) : task?.status === 'burning' ? ['completed','failed','cancelled'].includes(task?.burn_status) : false;
+  return Boolean(task?.pipeline_cleanup_pending || ['processing','cancelling'].includes(task?.pipeline_status)
+    || task?.dubbing_status === 'processing' || task?.burn_status === 'processing'
+    || (!finished && ['pending','uploading','downloading','extracting_audio','transcribing','translating','dubbing','burning','waiting_for_gpu','switching_model','pipeline_starting','pipeline_transcribing','pipeline_translating','pipeline_translated','pipeline_dubbing','pipeline_rendering','pipeline_cancelling'].includes(task?.status)));
+}
+
+const EMPTY_DOCUMENT_ROWS = Object.freeze([]);
 
 const FONT_LABEL_MAP = {
   'Arial': 'Arial',
@@ -67,10 +80,11 @@ function vpGetLanguageName(code, uiLang) {
   return code;
 }
 
-export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChange, showSource, showTarget, onShowSourceChange, onShowTargetChange, onPreviewLangChange, onTaskRefresh }) {
+function OriginalVideoPreview({ task, subtitleStyle, onSubtitleStyleChange, showSource, showTarget, onShowSourceChange, onShowTargetChange, onPreviewLangChange, onTaskRefresh, previewRoute = 'subtitles', burnEnabled, burnContentDisabled }) {
   const showToast = useToast();
   const { t, lang: uiLang } = useI18n();
   const videoRef = useRef(null);
+  const dubAudioRef = useRef(null);
   const wrapperRef = useRef(null);
   const measurementRef = useRef(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -86,18 +100,39 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
   const [editValue, setEditValue] = useState('');
   const [editStart, setEditStart] = useState('');
   const [editEnd, setEditEnd] = useState('');
-  const [previewLang, setPreviewLang] = useState('');
+  const [languageSelection, setLanguageSelection] = useState(null);
+  const dubbing = previewRoute === 'dubbing';
+  const languageTask = dubbing ? task : {...task,dubbing_documents:{}};
+  const previewLang = selectedDubbingLanguage(languageTask,languageSelection) || (dubbing ? (task?.target_lang || 'source').split(',')[0].trim() : '');
+  const setPreviewLang = value => setLanguageSelection({taskId:task?.task_id,language:value});
   const [subtitleCollapsed, setSubtitleCollapsed] = useState(false);
   const [isIOSFullscreen, setIsIOSFullscreen] = useState(false);
   const [systemFonts, setSystemFonts] = useState([]);
   const [videoGeometry, setVideoGeometry] = useState({ containerWidth: 0, containerHeight: 0, videoWidth: 0, videoHeight: 0 });
 
   const { offsetY: subtitleOffsetY, fontSize: subtitleFontSize, sourceColor, targetColor, bold, fontFamily } = subtitleStyle || {};
-  const sourceDocument = useSubtitleDocument(task?.task_id, task?.transcription_path, task);
+  const sourceMetadata = useSubtitleDocument(task?.task_id, task?.transcription_path, task);
   const targetPath = previewLang && task?.translations?.[previewLang] ? task.translations[previewLang] : task?.translation_path;
-  const targetDocument = useSubtitleDocument(task?.task_id, targetPath, task);
-  const { segments: sourceSegments, setSegments: setSourceSegments } = sourceDocument;
-  const { segments: targetSegments, setSegments: setTargetSegments } = targetDocument;
+  const targetMetadata = useSubtitleDocument(task?.task_id, targetPath, task);
+  const documentLanguage = dubbing ? (previewLang || task?.target_lang || 'source') : previewLang || 'source';
+  const documentPath = dubbing ? true : documentLanguage === 'source' ? task?.transcription_path : targetPath;
+  const independent = useIndependentDocument(documentPath ? task?.task_id : null, documentLanguage, dubbing ? 'dubbing' : 'translation', task);
+  const documentRows = independent.status === 'ready' ? independent.data?.rows || EMPTY_DOCUMENT_ROWS : EMPTY_DOCUMENT_ROWS;
+  const sourceSegments = useMemo(() => dubbing && !documentRows.length ? sourceMetadata.segments : documentRows.map(row => ({...sourceMetadata.segments[row.index], start:row.start, end:row.end, text:row.source_text ?? (dubbing ? sourceMetadata.segments[row.index]?.text || '' : documentLanguage === 'source' ? row.target_text : '')})), [documentRows, sourceMetadata.segments, documentLanguage, dubbing]);
+  const targetSegments = useMemo(() => documentLanguage === 'source' && !dubbing ? [] : documentRows.map(row => ({start:row.start,end:row.end,text:row.target_text})), [documentRows, documentLanguage, dubbing]);
+  const sourceDocument = {...sourceMetadata, status:task?.transcription_path ? independent.status : 'missing', reload:independent.reload};
+  const targetDocument = {...targetMetadata, status:(dubbing || targetPath && documentLanguage !== 'source') ? independent.status : 'missing', reload:independent.reload};
+  const rawDubVideo = task?.dubbing_documents?.[documentLanguage]?.raw_video_path;
+  // Use the pre-burn video so the preview can render the current style and tracks once.
+  const rawPreview = typeof rawDubVideo === 'string' && rawDubVideo.startsWith('/static/output/')
+    && task?.output_availability?.[rawDubVideo] !== false ? rawDubVideo : null;
+  const dubbedVideo = dubbing && independent.data?.audio_status === 'current' ? rawPreview || independent.data.video_path : null;
+  const audioSource = dubbing && independent.data?.audio_status === 'current' && !dubbedVideo ? independent.data?.audio_path : null;
+  useEffect(() => {
+    const audio=dubAudioRef.current,video=videoRef.current;
+    if(audio && video && audioSource) {audio.currentTime=video.currentTime; audio.playbackRate=video.playbackRate; if(!video.paused)audio.play()?.catch(()=>{});}
+    return () => {audio?.pause();};
+  }, [audioSource,task?.task_id,documentLanguage,dubbing]);
   const targetData = targetDocument.data;
   const targetReview = Array.isArray(targetData?.alignment_review_rows) ? {
     rows: targetData.alignment_review_rows, check_incomplete: targetData.alignment_check_incomplete,
@@ -106,7 +141,7 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
   useLayoutEffect(() => {
     editSessionRef.current = null;
     setEditingCell(null);
-  }, [task?.task_id, task?.transcription_path, targetPath]);
+  }, [task?.task_id, task?.transcription_path, targetPath, previewLang, dubbing]);
   useLayoutEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; editSessionRef.current = null; };
@@ -138,64 +173,7 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
       .catch(() => {});
   }, []);
 
-  const availableTranslations = task?.translations ? Object.keys(task.translations) : [];
-
-  // Reset preview language only when switching to a different task
-  useEffect(() => {
-    if (!task) {
-      setPreviewLang('');
-      return;
-    }
-    const transKeys = task.translations ? Object.keys(task.translations) : [];
-    // Handle comma-separated target_lang (e.g. "Korean,Chinese") and pick the first valid translation
-    let defaultLang = '';
-    if (task.target_lang) {
-      const langs = task.target_lang.split(',').map(l => l.trim()).filter(Boolean);
-      for (const lang of langs) {
-        if (task.translations?.[lang]) {
-          defaultLang = lang;
-          break;
-        }
-      }
-      if (!defaultLang && task.translations?.[task.target_lang]) {
-        defaultLang = task.target_lang;
-      }
-    }
-    if (!defaultLang && transKeys.length > 0) {
-      defaultLang = transKeys[0];
-    }
-    setPreviewLang(defaultLang);
-    setDisplayTime(0);
-    setEditingCell(null);
-  }, [task?.task_id]);
-
-  // When translations are added (e.g. after translation completes) and previewLang is empty/invalid, auto-correct it
-  useEffect(() => {
-    if (!task) return;
-    const transKeys = task.translations ? Object.keys(task.translations) : [];
-    if (transKeys.length === 0) return;
-    if (!previewLang || !task.translations?.[previewLang]) {
-      let defaultLang = '';
-      if (task.target_lang) {
-        const langs = task.target_lang.split(',').map(l => l.trim()).filter(Boolean);
-        for (const lang of langs) {
-          if (task.translations?.[lang]) {
-            defaultLang = lang;
-            break;
-          }
-        }
-        if (!defaultLang && task.translations?.[task.target_lang]) {
-          defaultLang = task.target_lang;
-        }
-      }
-      if (!defaultLang) {
-        defaultLang = transKeys[0];
-      }
-      if (defaultLang !== previewLang) {
-        setPreviewLang(defaultLang);
-      }
-    }
-  }, [task?.translations, task?.target_lang, previewLang]);
+  const availableTranslations = dubbing ? dubbingLanguages(task) : Object.keys(task?.translations || {});
 
   // Reload video when task changes to ensure the player picks up the file
   useEffect(() => {
@@ -293,13 +271,17 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
   };
 
   const beginEdit = (index, field) => {
-    const session = { index, field };
+    const session = { index, field, revision:independent.data.revision, original:{...documentRows[index]}, initialStart:formatTime(documentRows[index].start), initialEnd:formatTime(documentRows[index].end) };
     editSessionRef.current = session;
     setEditingCell(session);
   };
   const cancelEdit = () => { editSessionRef.current = null; setEditingCell(null); };
 
+  const documentBusy = documentTaskBusy(task);
   const startEdit = (index, field) => {
+    if(documentBusy) { showToast(t('documentBusyEdit'), 'info'); return; }
+    if(dubbing && (field === 'source' || (field === 'time' && independent.data?.audio_status !== 'current'))) return;
+    if(field === 'target' && documentLanguage === 'source' && !dubbing) return;
     if (pendingSavesRef.current.get(task?.task_id)?.kind === 'timing') return;
     if ((field !== 'target' && sourceDocument.status !== 'ready')
       || (field === 'target' && targetDocument.status !== 'ready')
@@ -323,29 +305,34 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
   };
 
   const saveEdit = useCallback(async () => {
+    if(documentBusy) { showToast(t('documentBusyWait'), 'info'); return; }
     if (!task || !editingCell || editSessionRef.current !== editingCell || pendingSavesRef.current.has(task.task_id)) return;
     const { index, field } = editingCell;
+    if(dubbing && (field === 'source' || (field === 'time' && independent.data?.audio_status !== 'current'))) return;
+    if(editingCell.conflicted || !documentRows.some(row => row.index === index) || (field === 'target' && documentLanguage === 'source' && !dubbing)) return;
     if ((field !== 'target' && sourceDocument.status !== 'ready')
       || (field === 'target' && targetDocument.status !== 'ready')
       || (field === 'time' && !['ready', 'missing'].includes(targetDocument.status))) {
       showToast(t('subtitleLoadReadOnly'), 'error');
       return;
     }
+    if (independent.status !== 'ready') { showToast(t('subtitleLoadReadOnly'), 'error'); return; }
     const payload = {};
-    if (field === 'source' && sourceSegments[index]?.text !== editValue) {
+    if (field === 'source' && (editingCell.original.source_text ?? editingCell.original.target_text) !== editValue) {
       payload.source_text = editValue;
     }
-    if (field === 'target' && targetSegments[index]?.text !== editValue) {
+    if (field === 'target' && editingCell.original.target_text !== editValue) {
       payload.target_text = editValue;
     }
     if (field === 'time') {
-      const start = parseSubtitleTime(editStart);
-      const end = parseSubtitleTime(editEnd);
+      if(editStart === editingCell.initialStart && editEnd === editingCell.initialEnd) { cancelEdit(); return; }
+      const start = editStart === editingCell.initialStart ? editingCell.original.start : parseSubtitleTime(editStart);
+      const end = editEnd === editingCell.initialEnd ? editingCell.original.end : parseSubtitleTime(editEnd);
       if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
         showToast(t('invalidSubtitleTime'), 'error');
         return;
       }
-      if (sourceSegments[index]?.start !== start || sourceSegments[index]?.end !== end) {
+      if (editingCell.original.start !== start || editingCell.original.end !== end) {
         payload.start = start;
         payload.end = end;
       }
@@ -362,36 +349,11 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
     pendingSavesRef.current.set(task.task_id, session);
     setPendingSaves(new Map(pendingSavesRef.current));
     try {
-      const res = await fetch(`/api/tasks/${task.task_id}/segments/${index}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      const res = { ok:true, document:await independent.mutate('PUT', {expected_revision:editingCell.revision, rows:[{index,...payload}]}) };
 
       if (!mountedRef.current) return;
 
       if (res.ok) {
-        // Document setters are scoped to their task/path independently of the
-        // editor. Update the saved baseline even if a new draft is open, but
-        // never replace its input or close it from the old response.
-        if (payload.source_text !== undefined) {
-          setSourceSegments(prev => {
-            const next = [...prev];
-            next[index] = { ...next[index], text: editValue, source_text_edited: true };
-            return next;
-          });
-        }
-        if (payload.target_text !== undefined) {
-          setTargetSegments(prev => {
-            const next = [...prev];
-            next[index] = { ...next[index], text: editValue };
-            return next;
-          });
-        }
-        if (payload.start !== undefined) {
-          setSourceSegments(prev => prev.map((segment, row) => row === index ? { ...segment, start: payload.start, end: payload.end } : segment));
-          setTargetSegments(prev => prev.map((segment, row) => row === index ? { ...segment, start: payload.start, end: payload.end } : segment));
-        }
         if (isCurrent()) cancelEdit();
         await onTaskRefresh?.(task.task_id);
       } else {
@@ -399,14 +361,18 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
         if (isCurrent()) showToast(t('save') + ' ' + (typeof err.detail === 'string' ? err.detail : t('unknownError')), 'error');
       }
     } catch (error) {
-      if (isCurrent()) showToast(t('save') + ' ' + (error.message || t('unknownError')), 'error');
+      if(error.code === 'busy') onTaskRefresh?.(task.task_id)?.catch?.(() => {});
+      if (isCurrent()) {
+        if(error.status === 409 && error.code !== 'busy') { session.conflicted = true; setEditingCell({...session}); editSessionRef.current = null; }
+        showToast(t(error.code === 'busy' ? 'documentBusyWait' : error.status === 409 ? 'documentConflictDiscard' : 'documentSaveFailed'), 'error');
+      }
     } finally {
       if (pendingSavesRef.current.get(task.task_id) === session) {
         pendingSavesRef.current.delete(task.task_id);
         if (mountedRef.current) setPendingSaves(new Map(pendingSavesRef.current));
       }
     }
-  }, [task, editingCell, editValue, editStart, editEnd, sourceSegments, targetSegments, sourceDocument.status, targetDocument.status, setSourceSegments, setTargetSegments, t, showToast, onTaskRefresh]);
+  }, [task, documentBusy, editingCell, editValue, editStart, editEnd, sourceSegments, targetSegments, sourceDocument.status, targetDocument.status, t, showToast, onTaskRefresh, independent, previewLang, dubbing]);
 
   const previewLayout = subtitlePreviewLayout({ ...videoGeometry, fontSize: subtitleFontSize || 18, offsetY: subtitleOffsetY || 0 });
   const metricScope = useMemo(() => ({}), [displayEvents, previewLayout.imageWidth, previewLayout.fontSize, bold, fontFamily, fontRevision, task?.task_id]);
@@ -450,7 +416,7 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
 
   const maxLen = Math.max(sourceSegments.length, targetSegments.length);
   const activeReview = targetReview || task?.translation_alignment_review?.[previewLang || task?.target_lang] || {};
-  const reviewRows = new Set(subtitleReviewRows(activeReview.rows, targetSegments.length));
+  const reviewRows = new Set();
   const dubbingReview = dubbingReviewView(task?.dubbing_review, previewLang || task?.target_lang, sourceSegments.length);
   const dubbingRows = new Set(dubbingReview.rows);
   const asrHints = transcriptionReview(sourceSegments, videoGeometry.duration);
@@ -459,14 +425,18 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
 
   return (
     <section className="app-panel p-4">
-      <div className="app-panel-heading"><span className="app-step">02</span><div><h2>{t('videoPreview')}</h2><p>{t('previewPanelHint')}</p></div></div>
+      <div className="app-panel-heading"><span className="app-step">02</span><div><h2>{t(dubbing ? 'dubbedVideo' : 'videoPreview')}</h2><p>{t('previewPanelHint')}</p></div></div>
       <div ref={wrapperRef} className={`bg-black overflow-hidden ${isIOSFullscreen ? 'fixed inset-0 z-50 flex items-center justify-center rounded-none' : 'relative rounded-lg group'}`}>
         <video ref={videoRef} className={`block ${isFullscreen || isIOSFullscreen ? 'w-full h-full object-contain' : 'w-full'}`} controls controlsList="nofullscreen"
           playsInline
           webkit-playsinline="true"
           preload="metadata"
-          src={task.video_url || `/video/${encodeURIComponent(task.filename)}`}
+          muted={dubbing && !dubbedVideo}
+          onPlay={() => { if(dubAudioRef.current && videoRef.current) {dubAudioRef.current.currentTime=videoRef.current.currentTime;dubAudioRef.current.play()?.catch(() => {});} }} onPause={() => dubAudioRef.current?.pause()} onVolumeChange={() => { if(dubbing && !dubbedVideo && videoRef.current && !videoRef.current.muted) videoRef.current.muted=true; }} onRateChange={() => { if(dubAudioRef.current && videoRef.current) dubAudioRef.current.playbackRate=videoRef.current.playbackRate; }} onSeeking={() => { if(dubAudioRef.current && videoRef.current) dubAudioRef.current.currentTime=videoRef.current.currentTime; }}
+          src={dubbedVideo || task.video_url || `/video/${encodeURIComponent(task.filename)}`}
           onTimeUpdate={handleTimeUpdate} onSeeked={handleTimeUpdate}></video>
+        {audioSource && <audio controls aria-label={t('targetDubbing')} className="w-full" ref={dubAudioRef} src={audioSource} preload="metadata" />}
+        {dubbing && independent.data?.audio_status !== 'current' && <span className="absolute left-2 top-2 rounded bg-black/70 p-1 text-xs text-white">{t('documentAudio_missing')}</span>}
         {isIOSFullscreen && (
           <button
             onClick={() => setIsIOSFullscreen(false)}
@@ -506,14 +476,16 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
         </div>
       </div>
 
-      <SubtitleStyleControls style={subtitleStyle} onChange={onSubtitleStyleChange} fonts={systemFonts} fontLabels={FONT_LABEL_MAP} showSource={showSource} showTarget={showTarget} onShowSourceChange={onShowSourceChange} onShowTargetChange={onShowTargetChange} />
+      <SubtitleStyleControls style={subtitleStyle} onChange={onSubtitleStyleChange} fonts={systemFonts} fontLabels={FONT_LABEL_MAP}
+        showSource={showSource} showTarget={showTarget} onShowSourceChange={onShowSourceChange} onShowTargetChange={onShowTargetChange}
+        burnEnabled={burnEnabled} burnContentDisabled={burnContentDisabled} dubbing={dubbing} />
 
       {availableTranslations.length > 1 && (
         <div className="mt-2 flex items-center justify-end">
           <div className="flex items-center gap-2">
             <span className="text-sm text-slate-500 dark:text-slate-400">{t('subtitle')}:</span>
             <select
-              value={previewLang}
+              aria-label={t('language')} value={previewLang}
               onChange={e => {
                 const val = e.target.value;
                 setPreviewLang(val);
@@ -529,8 +501,17 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
         </div>
       )}
 
+      {dubbing && independent.status === 'ready' && <div className="mt-2 flex items-center gap-2 text-sm">
+        <span role="status">{t(`documentAudio_${independent.data?.audio_status || 'missing'}`)}</span>
+      </div>}
       {/* Subtitle Timeline Table */}
       <div className="mt-5">
+        {editingCell && !documentRows.some(row => row.index === editingCell.index) && <div role="alert" className="mb-3 rounded border border-amber-400 p-3">
+          <p>{t('documentOrphanDraft')}</p>
+          <textarea aria-label={t('documentUnsavedDraft')} readOnly value={editingCell.field === 'time' ? `${editStart} – ${editEnd}` : editValue} rows={3} className="my-2 w-full border bg-transparent p-2" />
+          <button type="button" onClick={cancelEdit}>{t('cancel')}</button>
+        </div>}
+        {editingCell?.conflicted && <p role="alert">{t('documentConflictDiscard')}</p>}
         <SubtitleTimingNotice task={task} blocked={!!editingCell || savePending} acquireUndo={acquireTimingUndo} onTaskRefresh={onTaskRefresh} onJump={jumpToSubtitleRow} />
         {[['source', sourceDocument], ['target', targetDocument]].filter(([, document]) => document.status === 'error').map(([track, document]) => <div key={track} role="alert" data-subtitle-load-error={track} className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
           <p>{t(track === 'source' ? 'sourceSubtitleLoadFailed' : 'targetSubtitleLoadFailed')}</p>
@@ -542,7 +523,7 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
           {task.dubbing_review.needs_recheck && <p className="mt-1">{t('dubbingSyncRecheck')}</p>}
           {!dubbingReview.issues.length && <p className="mt-1">{t('dubbingSyncNoMeasurements')}</p>}
           <div className="mt-2 flex flex-wrap gap-2">{dubbingReview.rows.map(row => <a key={row} href={`#subtitle-row-${row}`} onClick={event => { event.preventDefault(); jumpToSubtitleRow(row); }} className="rounded border border-rose-500 px-2 py-0.5 underline">#{row}</a>)}</div>
-          {dubbingReview.issues.length > 0 && <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs">{dubbingReview.issues.map((issue, index) => <li key={index}>#{issue.rows.join(', #')}: {issue.measured ? dubbingIssueMessage(issue, t('dubbingSyncMeasurements')) : t('dubbingSyncNoMeasurements')}</li>)}</ul>}
+          {dubbingReview.issues.length > 0 && <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs">{dubbingReview.issues.map((issue, index) => <li key={index}>#{issue.rows.join(', #')}: {issue.measured ? dubbingIssueMessage(issue, t(Number.isFinite(issue.nominal_available_seconds) && Number.isFinite(issue.delay_seconds) ? 'dubbingSyncScheduleMeasurements' : 'dubbingSyncMeasurements')) : t('dubbingSyncNoMeasurements')}</li>)}</ul>}
         </div>}
         {asrHints.length > 0 && <div role="note" data-testid="asr-review-notice" className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
           <p>{t('asrReviewNotice')}</p>
@@ -552,7 +533,7 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
           <p>{t('subtitleOverflowNotice')}</p>
           <div className="mt-2 flex flex-wrap gap-2">{[...displayIssueRows].sort((a, b) => a - b).map(row => <button key={row} type="button" className="rounded border border-amber-500 px-2 py-0.5 underline" onClick={() => jumpToSubtitleRow(row)}>#{row}</button>)}</div>
         </div>}
-        {(reviewRows.size > 0 || activeReview.check_incomplete) && <div role="note" className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
+        {reviewRows.size > 0 && <div role="note" className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
           <p>{t('alignmentReviewNotice')}</p>
           {activeReview.check_incomplete && <p className="mt-1">{t('alignmentAuditUnavailable')}</p>}
           {reviewRows.size > 0 && <div className="mt-2 flex flex-wrap gap-2">{[...reviewRows].map(row => <button key={row} type="button" className="rounded border border-amber-500 px-2 py-0.5 underline" onClick={() => jumpToSubtitleRow(row)}>#{row}</button>)}</div>}
@@ -597,7 +578,7 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
                       {isEditingTime ? <div className="flex flex-col gap-1">
                         <input aria-label={t('startTime')} value={editStart} disabled={savingCurrentEdit} onChange={e => setEditStart(e.target.value)} className="w-24 rounded border px-1 py-0.5 text-slate-900" />
                         <input aria-label={t('endTime')} value={editEnd} disabled={savingCurrentEdit} onChange={e => setEditEnd(e.target.value)} className="w-24 rounded border px-1 py-0.5 text-slate-900" />
-                        <div className="flex gap-1"><button onClick={saveEdit} disabled={savePending} className="rounded bg-green-600 px-2 py-0.5 text-white">{t('save')}</button><button onClick={cancelEdit} className="rounded bg-gray-500 px-2 py-0.5 text-white">{t('cancel')}</button></div>
+                        <div className="flex gap-1"><button onClick={saveEdit} disabled={savePending || documentBusy || editingCell?.conflicted} className="rounded bg-green-600 px-2 py-0.5 text-white">{t('save')}</button><button onClick={cancelEdit} className="rounded bg-gray-500 px-2 py-0.5 text-white">{t('cancel')}</button></div>
                       </div> : src || tgt ? (
                         <div className="flex items-center gap-1"><span
                           onClick={() => seekTo((src || tgt).start)}
@@ -605,7 +586,7 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
                           title={t('jumpToTime')}
                         >
                           {formatTime((src || tgt).start)} - {formatTime((src || tgt).end)}
-                        </span>{src && <button type="button" onClick={() => startEdit(i, 'time')} aria-label={`${t('editTime')} #${i + 1}`} title={t('editTime')} className="rounded border border-slate-300 px-1 hover:bg-slate-100 dark:border-slate-600 dark:hover:bg-slate-700">✎</button>}</div>
+                        </span>{src && (!dubbing || independent.data?.audio_status === 'current') && <button type="button" onClick={() => startEdit(i, 'time')} disabled={documentBusy} aria-label={`${t('editTime')} #${i + 1}`} title={documentBusy ? t('documentBusyEdit') : t('editTime')} className="rounded border border-slate-300 px-1 hover:bg-slate-100 dark:border-slate-600 dark:hover:bg-slate-700">✎</button>}</div>
                       ) : '-'}
                     </td>
                     <td role="cell" data-label={t('source')} className="px-3 py-2">
@@ -623,15 +604,15 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
                             className="flex-1 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 rounded px-2 py-1 text-sm focus:outline-none focus:border-blue-500 text-slate-900 dark:text-white resize-none"
                           />
                           <div className="flex flex-col gap-1">
-                            <button onClick={saveEdit} disabled={savePending}
+                            <button onClick={saveEdit} disabled={savePending || documentBusy || editingCell?.conflicted}
                               className="px-2 py-1 bg-green-600 hover:bg-green-500 text-white rounded text-xs">{t('save')}</button>
                             <button onClick={cancelEdit}
                               className="px-2 py-1 bg-gray-400 hover:bg-gray-500 dark:bg-slate-600 dark:hover:bg-slate-500 text-white rounded text-xs">{t('cancel')}</button>
                           </div>
                         </div>
                       ) : (
-                        <span role={src ? 'button' : undefined} tabIndex={src ? 0 : undefined} aria-label={src ? `${t('source')} #${i + 1}` : undefined} onClick={src ? () => startEdit(i, 'source') : undefined}
-                          onKeyDown={e => { if (src && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); startEdit(i, 'source'); } }}
+                        <span role={src && !dubbing ? 'button' : undefined} tabIndex={src && !dubbing ? 0 : undefined} aria-disabled={documentBusy} title={documentBusy ? t('documentBusyEdit') : undefined} aria-label={src && !dubbing ? `${t('source')} #${i + 1}` : undefined} onClick={src && !dubbing ? () => startEdit(i, 'source') : undefined}
+                          onKeyDown={e => { if (src && !dubbing && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); startEdit(i, 'source'); } }}
                           className="block min-h-[1.5rem] text-slate-800 dark:text-slate-200 cursor-pointer">{src ? src.text || <span className="text-slate-400">{t('emptySubtitleEdit')}</span> : ''}</span>
                       )}
                     </td>
@@ -650,14 +631,14 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
                             className="flex-1 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 rounded px-2 py-1 text-sm focus:outline-none focus:border-blue-500 text-slate-900 dark:text-white resize-none"
                           />
                           <div className="flex flex-col gap-1">
-                            <button onClick={saveEdit} disabled={savePending}
+                            <button onClick={saveEdit} disabled={savePending || documentBusy || editingCell?.conflicted}
                               className="px-2 py-1 bg-green-600 hover:bg-green-500 text-white rounded text-xs">{t('save')}</button>
                             <button onClick={cancelEdit}
                               className="px-2 py-1 bg-gray-400 hover:bg-gray-500 dark:bg-slate-600 dark:hover:bg-slate-500 text-white rounded text-xs">{t('cancel')}</button>
                           </div>
                         </div>
                       ) : (
-                        <span role={tgt ? 'button' : undefined} tabIndex={tgt ? 0 : undefined} aria-label={tgt ? `${t('target')} #${i + 1}` : undefined} onClick={tgt ? () => startEdit(i, 'target') : undefined}
+                        <span role={tgt ? 'button' : undefined} tabIndex={tgt ? 0 : undefined} aria-disabled={documentBusy} title={documentBusy ? t('documentBusyEdit') : undefined} aria-label={tgt ? `${t('target')} #${i + 1}` : undefined} onClick={tgt ? () => startEdit(i, 'target') : undefined}
                           onKeyDown={e => { if (tgt && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); startEdit(i, 'target'); } }}
                           className="block min-h-[1.5rem] text-yellow-600 dark:text-yellow-300 cursor-pointer">{tgt ? tgt.text || <span className="text-slate-400">{t('emptySubtitleEdit')}</span> : ''}</span>
                       )}
@@ -673,3 +654,6 @@ export default function VideoPreview({ task, subtitleStyle, onSubtitleStyleChang
     </section>
   );
 }
+
+
+export default function VideoPreview(props) { return <OriginalVideoPreview {...props} />; }

@@ -3,6 +3,7 @@ import { useI18n } from '../contexts/I18nContext';
 export default function SubtitleStyleControls({
   style = {}, onChange, fonts = [], fontLabels = {},
   showSource, showTarget, onShowSourceChange, onShowTargetChange,
+  burnEnabled = false, burnContentDisabled = false, dubbing = false,
 }) {
   const { t } = useI18n();
   const { offsetY = 0, fontSize = 18, sourceColor = '#FFFFFF', targetColor = '#FDE047', bold = false, fontFamily = 'Arial' } = style;
@@ -33,10 +34,22 @@ export default function SubtitleStyleControls({
             {fontOptions.map(name => <option key={name} value={name}>{fontLabels[name] || name}</option>)}
           </select>
         </label>
-        <label className="flex cursor-pointer select-none items-center gap-1.5 text-sm text-slate-600 dark:text-slate-300"><input type="checkbox" checked={showSource} onChange={event => onShowSourceChange?.(event.target.checked)} className="h-4 w-4 rounded border-gray-300 bg-gray-100 text-blue-600 focus:ring-blue-500 dark:border-slate-600 dark:bg-slate-700" />{t('showSource')}</label>
-        <label className="flex cursor-pointer select-none items-center gap-1.5 text-sm text-slate-600 dark:text-slate-300"><input type="checkbox" checked={showTarget} onChange={event => onShowTargetChange?.(event.target.checked)} className="h-4 w-4 rounded border-gray-300 bg-gray-100 text-blue-600 focus:ring-blue-500 dark:border-slate-600 dark:bg-slate-700" />{t('showTarget')}</label>
+        <label className="flex cursor-pointer select-none items-center gap-1.5 text-sm text-slate-600 dark:text-slate-300">
+          <input type="checkbox" checked={showSource} disabled={burnEnabled && burnContentDisabled}
+            onChange={event => onShowSourceChange?.(event.target.checked)}
+            className="h-4 w-4 rounded border-gray-300 bg-gray-100 text-blue-600 focus:ring-blue-500 dark:border-slate-600 dark:bg-slate-700" />
+          {t('showSource')}
+        </label>
+        <label className="flex cursor-pointer select-none items-center gap-1.5 text-sm text-slate-600 dark:text-slate-300">
+          <input type="checkbox" checked={showTarget} disabled={burnEnabled && (dubbing || burnContentDisabled)}
+            onChange={event => onShowTargetChange?.(event.target.checked)}
+            className="h-4 w-4 rounded border-gray-300 bg-gray-100 text-blue-600 focus:ring-blue-500 dark:border-slate-600 dark:bg-slate-700" />
+          {t('showTarget')}
+        </label>
       </div>
-      <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">{t('subtitleDisplayHint')}</p>
+      <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+        {t(!burnEnabled ? 'subtitleDisplayHint' : dubbing ? 'subtitleBurnPreviewHint' : 'subtitleBurnTracksHint')}
+      </p>
     </div>
   );
 }

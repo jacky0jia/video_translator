@@ -1,3 +1,4 @@
+import copy
 import io
 import json
 import math
@@ -259,13 +260,15 @@ class SelectiveSynthesisTests(unittest.IsolatedAsyncioTestCase):
             task = {"task_id": "one", "filename": video.name, "upload_path": str(video),
                     "transcription_path": str(source_path), "translation_path": str(translation_path),
                     "translations": {"Chinese": str(translation_path)}}
-            history = SimpleNamespace(get_task=lambda _task: task,
+            history = SimpleNamespace(compare_and_update_task=lambda _task, rev, data: task.update(data, state_revision=rev+1) or copy.deepcopy(task), get_task=lambda _task: copy.deepcopy(task),
                                       update_task=lambda _task, data: task.update(data))
             pipeline = PipelineService(translate_stage=AsyncMock())
+            from app.services.dubbing_documents import Documents
+            Documents(history, root).ensure(task["task_id"], "Chinese")
             # This synthesis/cache unit test supplies already-reviewed scripts.
             pipeline._review_translation = lambda *_args, **_kwargs: False
             timeline = self.service._build_timeline
-            with patch.object(settings, "TEMP_DIR", root / "temp"), patch.object(settings, "OUTPUT_DIR", root / "output"), patch.object(
+            with patch.object(settings, "TEMP_DIR", root / "temp"), patch.object(settings, "OUTPUT_DIR", root), patch.object(
                 settings, "TTS_MODE", "edge"
             ), patch("app.services.pipeline_service.history_manager", history), patch(
                 "app.services.dubbing_service.history_manager", history
@@ -292,9 +295,9 @@ class SelectiveSynthesisTests(unittest.IsolatedAsyncioTestCase):
                 pipeline._translate_stage.assert_not_awaited()
                 subtitle_path = Path(task["subtitle_outputs"]["srt"])
                 self.assertIn("短句。", subtitle_path.read_text(encoding="utf-8"))
-                final = json.loads(Path(task["translation_path"]).read_text(encoding="utf-8"))
+                final = json.loads(Path(task["dubbing_documents"]["Chinese"]["path"]).read_text(encoding="utf-8"))
                 self.assertEqual([s["text"] for s in final["segments"]], ["短句。", "第二句。"])
                 self.assertEqual(json.loads(translation_path.read_text(encoding="utf-8"))["segments"][0]["text"], "这是原来很长的第一句。")
-                output_video = root / "output" / Path(task["dubbing_video_path"]).name
+                output_video = root / Path(task["dubbing_video_path"]).name
                 self.assertTrue(output_video.is_file())
                 self.assertAlmostEqual(self.service._probe_duration(output_video), 4.0, delta=0.1)

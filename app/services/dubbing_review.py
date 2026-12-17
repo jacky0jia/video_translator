@@ -20,7 +20,7 @@ def dubbing_review_record(error, target_lang: str) -> dict:
         if not indices:
             continue
         issue = {"segment_indices": indices}
-        for key in ("raw_seconds", "fit_seconds", "available_seconds", "excess_seconds", "tempo"):
+        for key in ("raw_seconds", "fit_seconds", "available_seconds", "nominal_available_seconds", "delay_seconds", "excess_seconds", "tempo"):
             number = value.get(key)
             try:
                 if type(number) in (int, float) and math.isfinite(number) and number >= 0:

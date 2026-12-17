@@ -1,3 +1,4 @@
+import copy
 import json
 import tempfile
 import unittest
@@ -10,14 +11,13 @@ from app.api.tasks import SegmentEdit, edit_segment
 
 
 class _History:
-    def __init__(self, task):
-        self.task = task
-
-    def get_task(self, _task_id):
-        return self.task
-
-    def update_task(self, _task_id, changes):
-        self.task.update(changes)
+    def __init__(self, task): self.task = task
+    def get_task(self, _task_id): return copy.deepcopy(self.task)
+    def update_task(self, _task_id, changes): self.task.update(changes); return self.get_task(_task_id)
+    def compare_and_update_task(self, key, revision, changes):
+        if self.task.get("state_revision", 0) != revision: return None
+        self.task.update(changes, state_revision=revision+1)
+        return self.get_task(key)
 
 
 class SubtitleTimingSyncTests(unittest.IsolatedAsyncioTestCase):
@@ -32,7 +32,7 @@ class SubtitleTimingSyncTests(unittest.IsolatedAsyncioTestCase):
                 "translation_path": str(translated), "translations": {"Chinese": str(translated)},
                 "dubbing_audio_path": "old.wav", "dubbing_status": "completed", "status": "completed",
             })
-            with patch("app.api.tasks.history_manager", history), patch("app.api.tasks._is_safe_path", return_value=True):
+            with patch("app.api.tasks.settings.OUTPUT_DIR", root), patch("app.api.tasks.history_manager", history), patch("app.api.tasks._is_safe_path", return_value=True):
                 result = await edit_segment("task", 0, SegmentEdit(start=1.25, end=2.5))
             self.assertEqual(result["updated"], ["timing"])
             for path in (source, translated):

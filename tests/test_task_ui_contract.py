@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import {
   completedStageIds, deriveTaskProcessingState, localizedTaskMessage, retryPlanForFailure, stageIdForEvent,
   standaloneTranscriptionCompletion,
-  subtitleVisibility,
+  burnSubtitleTracks,
 } from './src/hooks/taskProcessingState.js';
 const t = key => key;
 
@@ -141,13 +141,13 @@ assert.deepEqual(standaloneTranscriptionCompletion({status:'transcribed'}, t), {
   running:false, status:'ready', progress:0, currentStage:'', message:'readyToProcess',
 });
 assert.equal(standaloneTranscriptionCompletion({status:'transcribing'}, t), null);
-assert.deepEqual(subtitleVisibility('translated', true, true), {
+assert.deepEqual(burnSubtitleTracks('translated'), {
   show_source:false, show_target:true,
 });
-assert.deepEqual(subtitleVisibility('bilingual', true, true), {
+assert.deepEqual(burnSubtitleTracks('bilingual'), {
   show_source:true, show_target:true,
 });
-assert.deepEqual(subtitleVisibility('bilingual', true, true, false), {
+assert.deepEqual(burnSubtitleTracks('bilingual', false), {
   show_source:false, show_target:false,
 });
 """

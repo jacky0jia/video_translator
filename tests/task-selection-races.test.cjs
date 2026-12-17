@@ -53,14 +53,23 @@ function harness() {
   const versions = compile(path.join(root, 'utils/taskStateVersion.js'));
   const taskScope = compile(path.join(root, 'hooks/useTaskScope.js'), () => react);
   const workflow = compile(path.join(root, 'hooks/useWorkflowOptions.js'), () => react);
+  const processingState = compile(path.join(root, 'hooks/taskProcessingState.js'), () => react);
   const toast = (...args) => toasts.push(args);
   const App = compile(path.join(root, 'App.jsx'), name => {
     if (name === 'react') return react;
     if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx };
     if (name.includes('taskRequestScope')) return scope;
     if (name.includes('taskStateVersion')) return versions;
-    if (name.includes('useTaskScope')) return taskScope;
-    if (name.includes('useWorkflowOptions')) return workflow;
+    if (name.includes('taskProcessingState')) return processingState;
+    if (name.includes('useTaskProcessing')) return { useTaskProcessing: ({ task }) => {
+      const { options, setters } = workflow.useWorkflowOptions(taskScope.useTaskScope(task?.task_id), task);
+      return {
+        route: options.route, burn: options.burn_subtitles, subtitleContent: options.subtitle_content,
+        subtitleStyle: options.subtitle_style, showSource: options.show_source, showTarget: options.show_target,
+        setRoute: setters.route, setBurn: setters.burn_subtitles, setSubtitleContent: setters.subtitle_content,
+        setSubtitleStyle: setters.subtitle_style, setShowSource: setters.show_source, setShowTarget: setters.show_target,
+      };
+    } };
     if (name.includes('useTaskSSE')) return { useTaskSSE: (id, callback) => { stream = { id, callback }; } };
     if (name.includes('ToastContext')) return { useToast: () => toast };
     if (name.includes('I18nContext')) return { useI18n: () => ({ t: key => key, lang: 'en' }) };
@@ -98,15 +107,43 @@ async function select(h, id) {
   await promise; h.render();
 }
 
+test('burn content stays in sync across both controls and preserves free preview', async () => {
+  const h = harness(); await seed(h); await select(h, 'A');
+  h.props('VideoPreview').onShowTargetChange(false); h.render();
+  h.props('ControlPanel').processing.setBurn(true); h.render();
+  let preview = h.props('VideoPreview');
+  assert.equal(preview.showTarget, true);
+  assert.equal(preview.showSource, false);
+  preview.onShowSourceChange(true); h.render();
+  assert.equal(h.props('ControlPanel').processing.subtitleContent, 'bilingual');
+  assert.equal(h.props('VideoPreview').showSource, true);
+  h.props('ControlPanel').processing.setSubtitleContent('translated'); h.render();
+  assert.equal(h.props('VideoPreview').showSource, false);
+  h.props('ControlPanel').processing.setRoute('subtitles'); h.render();
+  assert.equal(h.props('VideoPreview').burnEnabled, true);
+  h.props('VideoPreview').onShowSourceChange(true); h.render();
+  assert.equal(h.props('ControlPanel').processing.subtitleContent, 'bilingual');
+  h.props('VideoPreview').onShowTargetChange(false); h.render();
+  assert.equal(h.props('ControlPanel').processing.subtitleContent, 'original');
+  assert.equal(h.props('VideoPreview').showTarget, false);
+  assert.equal(h.props('VideoPreview').showSource, true);
+  h.props('ControlPanel').processing.setBurn(false); h.render();
+  assert.equal(h.props('VideoPreview').burnEnabled, false);
+  assert.equal(h.props('VideoPreview').showTarget, false);
+  await select(h, 'B');
+  preview.onShowSourceChange(true); h.render();
+  assert.equal(h.props('ControlPanel').processing.subtitleContent, 'translated');
+});
+
 test('preview options belong to the selected task and late old setters cannot leak', async () => {
   const h = harness(); await seed(h); await select(h, 'A');
   const old = h.props('VideoPreview');
   old.onSubtitleStyleChange({ ...old.subtitleStyle, fontSize: 44 }); old.onShowSourceChange(false); h.render();
-  assert.equal(h.props('ControlPanel').subtitleStyle.fontSize, 44);
+  assert.equal(h.props('ControlPanel').processing.subtitleStyle.fontSize, 44);
   assert.equal(h.props('VideoPreview').showSource, false);
   await select(h, 'B'); old.onShowSourceChange(false); h.render();
   assert.equal(h.props('VideoPreview').showSource, true);
-  assert.equal(h.props('ControlPanel').subtitleStyle.fontSize, 18);
+  assert.equal(h.props('ControlPanel').processing.subtitleStyle.fontSize, 18);
 });
 
 test('late A selection cannot replace B, including A to B to A', async () => {
@@ -119,7 +156,7 @@ test('late A selection cannot replace B, including A to B to A', async () => {
 
 test('background completion refreshes history without selecting its old task', async () => {
   const h = harness(); await seed(h); await select(h, 'A');
-  const oldCallback = h.props('ControlPanel').onTaskRefresh;
+  const oldCallback = h.props('VideoPreview').onTaskRefresh;
   await select(h, 'B');
   const start = h.requests.length, refresh = oldCallback('A');
   assert.equal(h.requests.length, start + 1); // list only, no A detail request
@@ -137,7 +174,7 @@ test('A detail arriving after B detail cannot change the selection', async () =>
 
 test('refresh started before switching tasks cannot restore the old task', async () => {
   const h = harness(); await seed(h); await select(h, 'A');
-  const pending = h.props('ControlPanel').onTaskRefresh('A');
+  const pending = h.props('VideoPreview').onTaskRefresh('A');
   const list = h.requests.at(-2), detail = h.requests.at(-1);
   await select(h, 'B');
   list.respond({ tasks: [task('A', 'completed'), task('B')] });
@@ -147,7 +184,7 @@ test('refresh started before switching tasks cannot restore the old task', async
 
 test('newer same-task detail wins even if older refresh finishes later', async () => {
   const h = harness(); await seed(h); await select(h, 'A');
-  const refresh = h.props('ControlPanel').onTaskRefresh;
+  const refresh = h.props('VideoPreview').onTaskRefresh;
   const first = refresh('A'), oldList = h.requests.at(-2), oldDetail = h.requests.at(-1);
   const second = refresh('A');
   h.requests.at(-2).respond({ tasks: [task('A', 'completed')] });
@@ -188,7 +225,7 @@ test('obsolete selection errors do not toast over the newly selected task', asyn
 test('background refresh preserves user subtitle visibility', async () => {
   const h = harness(); await seed(h); await select(h, 'A');
   h.props('VideoPreview').onShowSourceChange(false); h.render();
-  const pending = h.props('ControlPanel').onTaskRefresh('A');
+  const pending = h.props('VideoPreview').onTaskRefresh('A');
   h.requests.at(-2).respond({ tasks: [task('A')] }); h.requests.at(-1).respond({ task: task('A') });
   await pending; h.render(); assert.equal(h.props('VideoPreview').showSource, false);
 });
@@ -218,7 +255,7 @@ test('incoming live event invalidates an older detail snapshot', async () => {
   h.props('UploadForm').onUpload('A');
   h.requests.find(item => item.url === '/api/tasks/A').respond({ task: task('A') });
   h.requests.at(-1).respond({ tasks: [task('A')] }); await flush(); h.render();
-  const pending = h.props('ControlPanel').onTaskRefresh('A');
+  const pending = h.props('VideoPreview').onTaskRefresh('A');
   const list = h.requests.at(-2), detail = h.requests.at(-1);
   h.event({ status: 'transcribing', progress_percent: 65 });
   list.respond({ tasks: [task('A', 'pending')] }); detail.respond({ task: task('A', 'pending') });
@@ -239,14 +276,14 @@ test('initial upload event cannot discard the only detail load', async () => {
 
 test('HTTP detail captured before a newer live state cannot overwrite that state', async () => {
   const h = harness(); await seed(h); await select(h, 'A');
-  const pending = h.props('ControlPanel').onTaskRefresh('A');
+  const pending = h.props('VideoPreview').onTaskRefresh('A');
   const list = h.requests.at(-2), detail = h.requests.at(-1);
   // The processing panel's SSE shares the same version clock as App.
   h.versions.acceptTaskState('A', { state_revision: 20 });
   detail.respond({ task: { ...task('A', 'failed'), state_revision: 19 } });
   list.respond({ tasks: [task('A')] }); await pending; h.render();
   assert.notEqual(h.props('ControlPanel').task.status, 'failed');
-  const current = h.props('ControlPanel').onTaskRefresh('A');
+  const current = h.props('VideoPreview').onTaskRefresh('A');
   h.requests.at(-2).respond({ tasks: [task('A')] });
   h.requests.at(-1).respond({ task: { ...task('A', 'completed'), state_revision: 20 } });
   await current; h.render(); assert.equal(h.props('ControlPanel').task.status, 'completed');

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useI18n } from '../contexts/I18nContext';
 import EmptyWorkflowState from './EmptyWorkflowState';
 import OutputMediaPreview from './OutputMediaPreview';
+import { exportItems } from '../utils/exportItems.js';
 
 const SUBTITLE_PREVIEW_BYTES = 256 * 1024;
 
@@ -79,7 +80,7 @@ function ExportItem({ item, t }) {
   const [mediaError, setMediaError] = useState(false);
   const url = outputUrl(item.path);
   const available = item.available === true && Boolean(url);
-  const unavailableMessage = t(item.available === undefined && url ? 'outputAvailabilityUnknown' : 'outputFileUnavailable');
+  const unavailableMessage = t(url ? item.unavailableReason || (item.available === undefined ? 'outputAvailabilityUnknown' : 'outputFileUnavailable') : 'outputFileUnavailable');
 
   return <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-700 dark:bg-slate-900/40">
     <div className="flex min-w-0 items-center gap-3">
@@ -121,21 +122,7 @@ function FileIcon({ type }) {
 
 export default function ExportPanel({ task, onNavigate }) {
   const { t } = useI18n();
-  const format = (task?.last_subtitle_format || 'srt').toLowerCase();
-  const subtitlePath = task?.subtitle_outputs?.[format];
-  const route = task?.last_process_route || (task?.dubbing_video_path ? 'dubbing' : 'subtitles');
-  const items = [];
-
-  if (subtitlePath) {
-    items.push({ type: 'subtitle', label: task?.target_lang ? `${task.target_lang} ${t('subtitles')}` : t('targetSubtitles'), meta: format.toUpperCase(), path: subtitlePath });
-  }
-  if (route === 'dubbing') {
-    if (task?.dubbing_audio_path) items.push({ type: 'audio', label: task?.target_lang ? `${task.target_lang} ${t('dubbingLabel')}` : t('targetDubbing'), meta: 'WAV', path: task.dubbing_audio_path });
-    if (task?.dubbing_video_path) items.push({ type: 'video', label: t('dubbedVideo'), meta: 'MP4', path: task.dubbing_video_path });
-  } else if (task?.last_burn_enabled && task?.burn_path) {
-    items.push({ type: 'video', label: t('hardSubtitleVideo'), meta: 'MP4', path: task.burn_path });
-  }
-  for (const item of items) item.available = task?.output_availability?.[item.path];
+  const items = exportItems(task, t);
   const availableCount = items.filter(item => item.available === true && outputUrl(item.path)).length;
 
   return (
@@ -149,7 +136,7 @@ export default function ExportPanel({ task, onNavigate }) {
         {items.length === 0 ? (
           <EmptyWorkflowState icon="↓" title={t(task ? 'exportWaitingTitle' : 'exportEmptyTitle')} description={t(task ? 'exportWaitingHint' : 'processedFilesHint')} action={t(task ? 'goToProcess' : 'goToTasks')} onAction={() => onNavigate?.(task ? 'process' : 'tasks')} />
         ) : items.map(item => (
-          <ExportItem key={`${task?.task_id}-${item.type}-${item.path}`} item={item} t={t} />
+          <ExportItem key={`${task?.task_id}-${item.key}`} item={item} t={t} />
         ))}
       </div>
     </section>

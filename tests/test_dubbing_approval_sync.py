@@ -1,3 +1,4 @@
+import copy
 import asyncio
 import json
 import tempfile
@@ -17,8 +18,12 @@ from app.services.translation_service import TranslationService
 
 class _History:
     def __init__(self, task): self.task = task
-    def get_task(self, _task_id): return self.task
-    def update_task(self, _task_id, changes): self.task.update(changes)
+    def get_task(self, _task_id): return copy.deepcopy(self.task)
+    def update_task(self, _task_id, changes): self.task.update(changes); return self.get_task(_task_id)
+    def compare_and_update_task(self, key, revision, changes):
+        if self.task.get("state_revision", 0) != revision: return None
+        self.task.update(changes, state_revision=revision+1)
+        return self.get_task(key)
 
 
 class DubbingApprovalTests(unittest.IsolatedAsyncioTestCase):
@@ -144,7 +149,7 @@ class DubbingApprovalTests(unittest.IsolatedAsyncioTestCase):
             ), patch("app.services.translation_service.translation_service.compress_for_dubbing",
                      new_callable=AsyncMock, return_value=(compressed, [0])):
                 await service._compress_translation("one", "Chinese")
-            final_path = Path(history.task["translation_path"])
-            self.assertEqual(history.task["translations"]["Chinese"], str(final_path))
+            final_path = Path(history.task["dubbing_documents"]["Chinese"]["path"])
+            self.assertEqual(history.task["translations"]["Chinese"], str(translation_path))
             self.assertEqual(json.loads(final_path.read_text(encoding="utf-8"))["segments"][0]["text"], "第一句")
             self.assertEqual(json.loads(translation_path.read_text(encoding="utf-8"))["segments"][0]["text"], "较长的第一句")

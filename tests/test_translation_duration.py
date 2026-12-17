@@ -136,7 +136,7 @@ class TranslationDurationTests(unittest.IsolatedAsyncioTestCase):
 
         async def translate_batch(current, *_args, **_kwargs):
             calls.append([segment.text for segment in current])
-            return ["첫째", ""] if len(current) == 2 else ["둘째"]
+            return ["첫째", ""] if len(current) == 2 else ["첫째" if current[0].text == "first" else "둘째"]
 
         service.translate_batch = translate_batch
         result = await service.translate_full_result(
@@ -144,7 +144,7 @@ class TranslationDurationTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual([segment.text for segment in result.segments], ["첫째", "둘째"])
-        self.assertEqual(calls, [["first", "second"], ["second"]])
+        self.assertEqual(calls, [["first", "second"], ["first"], ["second"]])
 
     async def test_terminal_punctuation_does_not_trigger_compression(self):
         service = TranslationService()

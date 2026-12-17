@@ -27,6 +27,29 @@ def read_task(task_id, endpoint):
 
 
 @pytest.mark.parametrize('endpoint', ['detail', 'list'])
+def test_independent_outputs_use_browser_urls_without_mutating_history(saved_task, endpoint):
+    history, task_id, output = saved_task
+    names = ['original #1.srt', 'dub.srt', 'speech.wav', 'dub.mp4', 'raw.mp4']
+    for name in names:
+        (output / name).write_bytes(b'fixture')
+    history.update_task(task_id, {
+        'translation_subtitle_outputs': {'Chinese': {'srt': str(output / names[0])}},
+        'dubbing_documents': {'Chinese': {'path': str(output / 'script.json'),
+            'audio_path': str(output / names[2]), 'video_path': str(output / names[3]),
+            'raw_video_path': str(output / names[4]), 'subtitle_outputs': {'srt': str(output / names[1])}}},
+    })
+    before = history.history_file.read_bytes()
+    result = read_task(task_id, endpoint)
+    urls = ['/static/output/' + quote(name) for name in names]
+    assert result['translation_subtitle_outputs']['Chinese']['srt'] == urls[0]
+    document = result['dubbing_documents']['Chinese']
+    assert document['subtitle_outputs']['srt'] == urls[1]
+    assert [document[key] for key in ('audio_path', 'video_path', 'raw_video_path')] == urls[2:]
+    assert all(result['output_availability'][url] for url in urls)
+    assert history.history_file.read_bytes() == before
+
+
+@pytest.mark.parametrize('endpoint', ['detail', 'list'])
 @pytest.mark.parametrize('kind', ['missing', 'empty', 'directory', 'read_error', 'nonempty'])
 def test_output_checks_do_not_rewrite_completed_history(saved_task, monkeypatch, endpoint, kind):
     history, task_id, output = saved_task

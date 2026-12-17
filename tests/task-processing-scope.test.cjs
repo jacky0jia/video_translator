@@ -7,7 +7,7 @@ const esbuild = require('../app/frontend/node_modules/esbuild');
 
 // Run the actual hook, including dependency-aware effect cleanup. All network,
 // timers and settings are local fakes; no backend or model is invoked.
-function harness(initialTask, { automaticVoices = true, automaticSave = true } = {}) {
+function harness(initialTask, { automaticVoices = true, automaticSave = true, showSource = true, showTarget = true } = {}) {
   const cells = [], requests = [], saves = [], toasts = [], refreshes = [], timers = new Map();
   const listeners = new Map();
   let index = 0, dirty = false, view, selected = initialTask, stream;
@@ -90,7 +90,7 @@ function harness(initialTask, { automaticVoices = true, automaticSave = true } =
     selected = task;
     for (let turn = 0; turn < 30; turn++) {
       index = 0; dirty = false; layout = []; effects = [];
-      view = hook({ task: selected, onTaskRefresh, showSource: true, showTarget: true });
+      view = hook({ task: selected, onTaskRefresh, showSource, showTarget });
       layout.forEach(fn => fn()); effects.forEach(fn => fn());
       if (!dirty) return;
     }
@@ -129,6 +129,22 @@ const snapshot = h => JSON.stringify(Object.fromEntries([
   'running', 'startPending', 'progress', 'currentStage', 'message', 'status', 'videoPlan', 'videoPlanLoading', 'videoPlanError',
 ].map(key => [key, h.view[key]])));
 async function ready(taskData = task('A'), options) { const h = harness(taskData, options); await h.settle(); return h; }
+test('manuscript publication refreshes subtitles before synthesis completes',async()=>{
+ const h=await ready(task('A',{status:'pipeline_dubbing',pipeline_status:'processing',pipeline_stage:'pipeline_dubbing'}));
+ const before=h.refreshes.length;
+ h.event({status:'pipeline_dubbing',dubbing_manuscript_ready:true,pipeline_status:'processing',state_revision:30});
+ await h.settle();
+ assert.equal(h.refreshes.length,before+1);
+ assert.equal(h.view.running,true);
+});
+test('reconnected snapshot refreshes newly published manuscript once without ready flag',async()=>{
+ const h=await ready(task('A',{status:'pipeline_dubbing',pipeline_status:'processing',pipeline_stage:'pipeline_dubbing'}));
+ const before=h.refreshes.length;
+ const event={status:'dubbing',pipeline_status:'processing',state_revision:30,dubbing_manuscript_revisions:{Chinese:'new'}};
+ h.event(event);await h.settle();h.event(event);await h.settle();
+ assert.equal(h.refreshes.length,before+1);
+ assert.equal(h.view.running,true);
+});
 async function reachPipeline(h) {
   const pending = h.view.run();
   await h.settle();
@@ -258,6 +274,25 @@ test('saved request restores all workflow options before manual continuation', a
   assert.equal(body.subtitle_format, 'ass'); assert.equal(body.burn_subtitles, true);
   assert.equal(h.saves[0].body.subtitle_style.fontSize, 30);
   request.respond({ status: 'started' }); await pending;
+});
+
+test('dubbing burn content is independent of preview checkboxes', async () => {
+  for (const [content, showSource, showTarget, expectedSource] of [
+    ['translated', true, true, false],
+    ['translated', false, false, false],
+    ['bilingual', false, false, true],
+  ]) {
+    const h = await ready(task('A', { workflow_options: {
+      route: 'dubbing', burn_subtitles: true, subtitle_content: content,
+    } }), { showSource, showTarget });
+    const { pending, request } = await reachPipeline(h);
+    const body = JSON.parse(request.options.body);
+    assert.equal(body.show_source, expectedSource);
+    assert.equal(body.show_target, true);
+    request.respond({ status: 'started' });
+    await pending;
+    h.unmount();
+  }
 });
 
 test('switching tasks resets every option instead of leaking unsaved A choices', async () => {
@@ -417,6 +452,27 @@ test('restored burn failure can retry rendering without retranslating', async ()
   assert.equal(h.requests.at(-1).url, '/api/burn'); h.requests.at(-1).respond({ status: 'started' }); await h.settle();
   h.tick(900); await h.settle(); h.requests.at(-1).respond({ burn_status: 'completed' }); await pending;
   assert.equal(h.requests.some(r => r.url === '/api/translate' || r.url === '/api/pipeline'), false);
+});
+
+test('original-only subtitles export and burn without requiring a translation', async () => {
+  const h = await ready(task('A', {
+    translations: {}, translation_path: null,
+    workflow_options: { route: 'subtitles', subtitle_content: 'original', burn_subtitles: true },
+  }));
+  const pending = h.view.run(); await h.settle();
+  assert.equal(h.saves[0].body.subtitle_content, 'original');
+  assert.equal(h.requests.at(-1).url, '/api/tasks/A/video-plan');
+  h.requests.at(-1).respond({ plan: {} }); await h.settle();
+  const exported = h.requests.at(-1);
+  assert.equal(exported.url, '/api/export');
+  assert.equal(exported.options.body.get('mode'), 'original');
+  exported.respond({}); await h.settle();
+  const burn = h.requests.at(-1);
+  assert.equal(burn.url, '/api/burn');
+  const { show_source, show_target } = JSON.parse(burn.options.body);
+  assert.deepEqual([show_source, show_target], [true, false]);
+  burn.respond({ status: 'started' }); await h.settle();
+  h.tick(900); await h.settle(); h.requests.at(-1).respond({ burn_status: 'completed' }); await pending;
 });
 
 test('subtitle terminal-looking snapshot cannot finish a still-active render', async () => {
@@ -678,6 +734,8 @@ test('continue uses the current review token and cannot double submit or retrans
   await h.view.run(); assert.equal(h.requests.length, 1);
   request.respond({ approved: true }); await h.settle();
   assert.equal(h.requests.at(-1).url, '/api/export');
+  assert.equal(h.requests.at(-1).options.body.get('document_context'), 'translation');
+  assert.equal(h.requests.at(-1).options.body.get('target_lang'), 'Chinese');
   h.requests.at(-1).respond({}); await pending; await h.settle();
   assert.equal(h.view.status, 'completed');
   assert.equal(h.requests.some(request => request.url === '/api/translate'), false);
@@ -814,4 +872,13 @@ test('dubbing row links use source mappings, filter absent rows and separate lan
   assert.equal(dubbingIssueMessage(result.issues[0], '{fit_seconds}/{available_seconds}/{excess_seconds}'), '6.25/3.00/3.25');
   const invalid = dubbingReviewView({ ...review, issues: [{ segment_indices: [5], raw_seconds: NaN }] }, 'Chinese', 9);
   assert.equal(invalid.issues[0].measured, false);
+});
+
+test('artifact snapshots refresh unchanged manuscripts when audio and mux identities change',async()=>{
+ const h=await ready(task('A',{status:'pipeline_dubbing',pipeline_status:'processing',pipeline_stage:'pipeline_dubbing'}));
+ const before=h.refreshes.length;
+ const event={status:'dubbing',pipeline_status:'processing',state_revision:30,dubbing_artifact_revisions:{Chinese:'new-audio'}};
+ h.event(event);await h.settle();h.event(event);await h.settle();
+ assert.equal(h.refreshes.length,before+1);assert.equal(h.view.running,true);
+ h.event({...event,state_revision:31,status:'pipeline_rendering',dubbing_artifact_revisions:{Chinese:'new-mux'}});await h.settle();assert.equal(h.refreshes.length,before+2);
 });

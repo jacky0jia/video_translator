@@ -103,6 +103,7 @@ class VideoBurnRateControlTests(unittest.TestCase):
         self.assertTrue(result.endswith('.mp4'))
         commands = [call.args[0] for call in popen.call_args_list]
         self.assertEqual([cmd[cmd.index('-c:v') + 1] for cmd in commands], ['av1_nvenc', 'libaom-av1'])
+        self.assertTrue(all(cmd[cmd.index('-progress') + 1] == 'pipe:2' and '-nostats' in cmd for cmd in commands))
         self.assertTrue(all(cmd[cmd.index('-vf') + 1].endswith('subtitles=note.ass:wrap_unicode=1') for cmd in commands))
         self.assertTrue(any(call.args[1].get('message') == 'software_encoding' for call in event.call_args_list))
         saved_progress = [call.args[1] for call in history.update_task.call_args_list

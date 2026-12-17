@@ -223,7 +223,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, ["dub"])
         self.assertEqual(history.task["translations"]["Japanese"], str(old_translation))
 
-    async def test_force_translation_regenerates_translation_and_dubbing(self):
+    async def test_force_translation_preserves_existing_dubbing(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             transcription = root / "asr.json"; transcription.write_bytes(b"fixture")
@@ -259,7 +259,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             with patch("app.services.pipeline_service.history_manager", history), patch("app.services.pipeline_service.emit_event"):
                 await service.run("one", "Chinese", "voice", force_translate=True)
 
-        self.assertEqual(calls, ["translate", "export", "dub"])
+        self.assertEqual(calls, ["translate", "export"])
 
     async def test_target_language_change_regenerates_dubbing(self):
         with tempfile.TemporaryDirectory() as directory:

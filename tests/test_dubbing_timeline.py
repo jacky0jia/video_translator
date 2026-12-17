@@ -288,7 +288,7 @@ class DubbingTimelineTests(unittest.TestCase):
         captured = {}
 
         self.service._verify_ffmpeg = lambda: None
-        self.service._resolve_source_json = lambda *_args: (result, "English")
+        self.service._load_transcription = lambda *_args: result
         self.service._probe_duration = lambda _path: 5.0
         self.service._synthesize_all = lambda *_args: _async_result([Path("raw.wav")])
         self.service._build_timeline = (
@@ -298,7 +298,7 @@ class DubbingTimelineTests(unittest.TestCase):
         self.service._mux_video = lambda *_args: None
         self.service._to_download_url = lambda path: str(path)
 
-        with tempfile.TemporaryDirectory() as directory, patch(
+        with tempfile.TemporaryDirectory() as directory, patch("app.services.dubbing_service.Documents") as document_factory, patch(
             "app.services.dubbing_service.history_manager.get_task", return_value=task
         ), patch(
             "app.services.dubbing_service.history_manager.update_task"
@@ -311,6 +311,7 @@ class DubbingTimelineTests(unittest.TestCase):
         ), patch("pathlib.Path.exists", return_value=True), patch(
             "shutil.copyfile"
         ):
+            document_factory.return_value.begin_generation.return_value = {"token": "unit", "revision": "unit", "script_path": "unit.json"}
             self.service.dub("task-1", None, "af_heart", 1.0)
 
         self.assertEqual(captured["duration"], 5.0)
@@ -320,7 +321,7 @@ class DubbingTimelineTests(unittest.TestCase):
         result = SimpleNamespace(segments=[segment(0.0, 5.0)])
         captured = {}
         self.service._verify_ffmpeg = lambda: None
-        self.service._resolve_source_json = lambda *_args: (result, "English")
+        self.service._load_transcription = lambda *_args: result
         self.service._probe_duration = lambda _path: 3.0
         self.service._synthesize_all = lambda *_args: _async_result([Path("raw.wav")])
         self.service._build_timeline = (
@@ -330,7 +331,7 @@ class DubbingTimelineTests(unittest.TestCase):
         self.service._mux_video = lambda *_args: None
         self.service._to_download_url = lambda path: str(path)
 
-        with tempfile.TemporaryDirectory() as directory, patch(
+        with tempfile.TemporaryDirectory() as directory, patch("app.services.dubbing_service.Documents") as document_factory, patch(
             "app.services.dubbing_service.history_manager.get_task", return_value=task
         ), patch("app.services.dubbing_service.history_manager.update_task"), patch(
             "app.services.dubbing_service.emit_event"
@@ -339,6 +340,7 @@ class DubbingTimelineTests(unittest.TestCase):
         ), patch(
             "app.services.dubbing_service.settings.OUTPUT_DIR", Path(directory) / "output"
         ), patch("pathlib.Path.exists", return_value=True), patch("shutil.copyfile"):
+            document_factory.return_value.begin_generation.return_value = {"token": "unit", "revision": "unit", "script_path": "unit.json"}
             self.service.dub("task-1", None, "af_heart", 1.0)
 
         self.assertEqual(captured["duration"], 3.0)

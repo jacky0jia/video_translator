@@ -2,6 +2,7 @@
 import re
 from uuid import uuid4
 
+from app.services.asr_cleanup import fragmented_echoes
 from app.services.dub_dialogue import media_anchors, reflow
 
 from app.core.schemas import TranscriptionResult
@@ -10,8 +11,9 @@ from app.services.dubbing_documents import DocumentConflict, digest
 
 def source_utterances(source, anchors=(), *, passages=False):
     groups = []
+    echoes = fragmented_echoes(source['segments'])
     for index, row in enumerate(source['segments']):
-        if not row['text'].strip():
+        if index in echoes or not row['text'].strip():
             continue
         previous = groups[-1] if groups else None
         # Correct only strong ASR suffix/prefix echoes with actual timestamp overlap.

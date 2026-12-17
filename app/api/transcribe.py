@@ -11,6 +11,7 @@ from app.core.history import history_manager
 from app.core.events import emit_event
 from app.core.schemas import TranscriptionResult
 from app.core.file_security import MEDIA_EXTENSIONS, MAX_MEDIA_BYTES, save_upload, validate_file_component
+from app.services.asr_cleanup import clean_asr_rows
 from app.services.asr_service import asr_service
 from app.services.audio_service import audio_service
 from app.services.chunking_service import chunking_service, deduplicate_segments, bound_segments_to_duration
@@ -95,12 +96,16 @@ async def run_transcription_task(
         transcription_result.segments = bound_segments_to_duration(
             transcription_result.segments, duration
         )
+        prior_task = history_manager.get_task(task_id) or {}
+        if not (prior_task.get('translation_path') or prior_task.get('translations')):
+            transcription_result.segments = await asyncio.to_thread(
+                clean_asr_rows, transcription_result.segments, audio_path
+            )
         # Preserve completed ASR before later user edits/timing repair. This is
         # after chunk assembly/duration bounding, not raw decoder token storage.
         original_path = write_subtitle_snapshot(
             settings.OUTPUT_DIR, transcription_result.model_dump_json(indent=4).encode('utf-8')
         )
-        prior_task = history_manager.get_task(task_id) or {}
         originals = list(prior_task.get('transcription_original_versions') or [])
         originals.append(original_path)
         timing_plan = plan_subtitle_timing(transcription_result)

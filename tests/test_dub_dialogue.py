@@ -128,3 +128,42 @@ def test_cut_inside_overlapping_speech_does_not_force_uniform_fallback():
     plan = plan_dialogue(rows, [4., 4.88, 1.92, 3.], 16., 1.6)
     assert plan and plan.positions[2][0] >= plan.positions[1][1]
     assert plan.positions[3][0] == 11.8
+
+
+def test_bounded_recovery_uses_following_room_before_compression(tmp_path, monkeypatch):
+    from app.services.dubbing_service import DubbingService
+    # The final long window absorbs the accumulated delay of two short ones.
+    edges = [0, 2.134, 6.647, 11.451, 16.546, 23.054, 26.719, 37.974, 45]
+    rows = [Row(start=a, end=b, text="Speech.", segment_indices=(i,))
+            for i, (a, b) in enumerate(zip(edges, edges[1:]))]
+    seconds = [2.96, 7.52, 7.84, 10.08, 10.317, 5.909, 11.12, 6]
+    assert plan_dialogue(rows, seconds, 45, 1.6) is None
+    plan = plan_dialogue(rows, seconds, 45, 1.6, recover=True)
+    assert plan and plan.positions[-1][0] == rows[-1].start
+    assert 1.5 < max(a-r.start for (a, _), r in zip(plan.positions, rows)) <= 2.500001
+    assert all(b <= c for (_, b), (c, _) in zip(plan.positions, plan.positions[1:]))
+    assert max(plan.rates) <= 1.6
+    service = DubbingService.__new__(DubbingService)
+    service.ffmpeg_path = 'ffmpeg'
+    rates = []
+    monkeypatch.setattr(service, '_probe_duration', lambda f: seconds[int(f.name)])
+    monkeypatch.setattr(service, '_normalize_natural_audio', lambda f, dst, rate: rates.append(rate))
+    monkeypatch.setattr(service, '_write_silence', lambda *args: None)
+    monkeypatch.setattr(service, '_run_ffmpeg', lambda *args: None)
+    service._build_timeline(rows, [tmp_path / str(i) for i in range(len(rows))],
+                            45, tmp_path, provider="qwen")
+    assert rates == plan.rates
+
+
+def test_recovery_cannot_cross_a_cut_pause_or_video_end_or_persist():
+    rows = [Row(start=0, end=2, text="A."), Row(start=2, end=9, text="B.")]
+    assert plan_dialogue(rows, [4, 1], 9, 1, recover=True)
+    assert not plan_dialogue(rows, [4, 1], 5, 1, recover=True)
+    assert not plan_dialogue(rows, [5, 1], 9, 1, recover=True)
+    rows[1].anchor = True
+    assert not plan_dialogue(rows, [4, 1], 9, 1, recover=True)
+    rows[1].anchor = False
+    rows[1].start = 4
+    assert not plan_dialogue(rows, [4, 1], 9, 1, recover=True)
+    rows = [Row(start=i*2, end=i*2+2, text="A.") for i in range(6)]
+    assert not plan_dialogue(rows, [4, 1.8, 1.8, 1.8, .5, .5], 12, 1, recover=True)

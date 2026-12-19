@@ -80,6 +80,21 @@ function vpGetLanguageName(code, uiLang) {
   return code;
 }
 
+// Only identical source passages with the same provenance share a cell.
+function sourceRowSpans(rows) {
+  const spans = rows.map(() => 1);
+  for (let i = rows.length - 2; i >= 0; i--) {
+    const a = rows[i], b = rows[i + 1];
+    if (a.source_text?.trim() && a.source_text === b.source_text &&
+        a.source_indices?.length && a.source_indices.length === b.source_indices?.length &&
+        a.source_indices.every((value, j) => value === b.source_indices[j])) {
+      spans[i] += spans[i + 1];
+      spans[i + 1] = 0;
+    }
+  }
+  return spans;
+}
+
 function OriginalVideoPreview({ task, subtitleStyle, onSubtitleStyleChange, showSource, showTarget, onShowSourceChange, onShowTargetChange, onPreviewLangChange, onTaskRefresh, previewRoute = 'subtitles', burnEnabled, burnContentDisabled }) {
   const showToast = useToast();
   const { t, lang: uiLang } = useI18n();
@@ -118,6 +133,7 @@ function OriginalVideoPreview({ task, subtitleStyle, onSubtitleStyleChange, show
   const documentPath = dubbing ? true : documentLanguage === 'source' ? task?.transcription_path : targetPath;
   const independent = useIndependentDocument(documentPath ? task?.task_id : null, documentLanguage, dubbing ? 'dubbing' : 'translation', task);
   const documentRows = independent.status === 'ready' ? independent.data?.rows || EMPTY_DOCUMENT_ROWS : EMPTY_DOCUMENT_ROWS;
+  const sourceSpans = useMemo(() => dubbing ? sourceRowSpans(documentRows) : [], [dubbing, documentRows]);
   const sourceSegments = useMemo(() => dubbing && !documentRows.length ? sourceMetadata.segments : documentRows.map(row => ({...sourceMetadata.segments[row.index], start:row.start, end:row.end, text:row.source_text ?? (dubbing ? sourceMetadata.segments[row.index]?.text || '' : documentLanguage === 'source' ? row.target_text : '')})), [documentRows, sourceMetadata.segments, documentLanguage, dubbing]);
   const targetSegments = useMemo(() => documentLanguage === 'source' && !dubbing ? [] : documentRows.map(row => ({start:row.start,end:row.end,text:row.target_text})), [documentRows, documentLanguage, dubbing]);
   const sourceDocument = {...sourceMetadata, status:task?.transcription_path ? independent.status : 'missing', reload:independent.reload};
@@ -534,7 +550,9 @@ function OriginalVideoPreview({ task, subtitleStyle, onSubtitleStyleChange, show
           {task.dubbing_review.needs_recheck && <p className="mt-1">{t('dubbingSyncRecheck')}</p>}
           {!dubbingReview.issues.length && <p className="mt-1">{t('dubbingSyncNoMeasurements')}</p>}
           <div className="mt-2 flex flex-wrap gap-2">{dubbingReview.rows.map(row => <button type="button" key={row} onClick={() => jumpToSubtitleRow(row)} className="rounded border border-rose-500 px-2 py-0.5 underline">#{row}</button>)}</div>
-          {dubbingReview.issues.length > 0 && <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs">{dubbingReview.issues.map((issue, index) => <li key={index}>#{issue.rows.join(', #')}: {issue.measured ? dubbingIssueMessage(issue, t(Number.isFinite(issue.nominal_available_seconds) && Number.isFinite(issue.delay_seconds) ? 'dubbingSyncScheduleMeasurements' : 'dubbingSyncMeasurements')) : t('dubbingSyncNoMeasurements')}</li>)}</ul>}
+          {dubbingReview.issues.length > 0 && <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs">{dubbingReview.issues.map((issue, index) => <li key={index}>#{issue.rows.join(', #')}: {issue.measured ? dubbingIssueMessage(issue, t(issue.fit_seconds <= issue.available_seconds && Number.isFinite(issue.delay_seconds)
+                    ? 'dubbingSyncDelayedStart' : Number.isFinite(issue.nominal_available_seconds) && Number.isFinite(issue.delay_seconds)
+                      ? 'dubbingSyncScheduleMeasurements' : 'dubbingSyncMeasurements')) : t('dubbingSyncNoMeasurements')}</li>)}</ul>}
         </div>}
         {asrHints.length > 0 && <div role="note" data-testid="asr-review-notice" className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
           <p>{t('asrReviewNotice')}</p>
@@ -600,7 +618,8 @@ function OriginalVideoPreview({ task, subtitleStyle, onSubtitleStyleChange, show
                         </span>{src && (!dubbing || independent.data?.audio_status === 'current') && <button type="button" onClick={() => startEdit(i, 'time')} disabled={documentBusy} aria-label={`${t('editTime')} #${i + 1}`} title={documentBusy ? t('documentBusyEdit') : t('editTime')} className="rounded border border-slate-300 px-1 hover:bg-slate-100 dark:border-slate-600 dark:hover:bg-slate-700">✎</button>}</div>
                       ) : '-'}
                     </td>
-                    <td role="cell" data-label={t('source')} className="px-3 py-2">
+                    {sourceSpans[i] !== 0 && <td role="cell" rowSpan={sourceSpans[i] || 1} data-label={t('source')} className="px-3 py-2 align-middle">
+                      {sourceSpans[i] > 1 && <div className="mb-1 text-xs font-medium text-slate-500 dark:text-slate-400">#{i + 1}–#{i + sourceSpans[i]}</div>}
                       {isEditingSource ? (
                         <div className="flex items-start gap-2">
                           <textarea
@@ -626,7 +645,7 @@ function OriginalVideoPreview({ task, subtitleStyle, onSubtitleStyleChange, show
                           onKeyDown={e => { if (src && !dubbing && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); startEdit(i, 'source'); } }}
                           className="block min-h-[1.5rem] text-slate-800 dark:text-slate-200 cursor-pointer">{src ? src.text || <span className="text-slate-400">{t('emptySubtitleEdit')}</span> : ''}</span>
                       )}
-                    </td>
+                    </td>}
                     <td role="cell" data-label={t('target')} className="px-3 py-2">
                       {isEditingTarget ? (
                         <div className="flex items-start gap-2">

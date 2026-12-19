@@ -26,7 +26,7 @@ from app.core.gpu_lifecycle import gpu_provider_lifecycle
 from app.core.provider_lifecycle import NoopProviderLifecycle, ProviderLifecycle
 from app.core.history import history_manager
 from app.core.events import emit_event, task_event_snapshot
-from app.services.dub_dialogue import boundary_gap, plan_dialogue, media_anchors, redistribute_wait
+from app.services.dub_dialogue import boundary_gap, plan_dialogue, media_anchors, redistribute_wait, RECOVERY_LAG_LIMIT
 from app.services.dubbing_review import dubbing_review_record
 from app.services.dubbing_documents import Documents, DocumentConflict
 from app.services.dub_subtitle_alignment import fingerprint, measure_groups
@@ -863,6 +863,14 @@ class DubbingService:
                         low = middle
                 timeline_tempo = high
             break
+        if timeline_tempo is None and segments:
+            dialogue = plan_dialogue(segments, durations, total_duration, max_uniform_tempo,
+                                     delta=.10 / max(1., requested_speed), recover=True)
+            if dialogue:
+                timeline_tempo = dialogue.base
+                timing.update({"uniform_required_tempo": timing["required_tempo"],
+                               "required_tempo": round(dialogue.base, 3),
+                               "recovery_lag_limit_seconds": RECOVERY_LAG_LIMIT})
         if timeline_tempo is None:
             positions, cap_start_lag, cap_end_lag = self._natural_timeline_plan(
                 segments, durations, max_uniform_tempo,

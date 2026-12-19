@@ -58,7 +58,11 @@ class Plan:
     base: float
 
 
-def plan_dialogue(rows, durations, total, cap, delta=.1):
+RECOVERY_LAG_LIMIT = 2.5
+RECOVERY_GROUPS = 3
+
+
+def plan_dialogue(rows, durations, total, cap, delta=.1, *, recover=False):
     """Find the lowest common pace that needs only a minority of local boosts."""
     n = len(rows)
     if not n or cap < 1 or any(d <= 0 for d in durations):
@@ -69,6 +73,11 @@ def plan_dialogue(rows, durations, total, cap, delta=.1):
     anchored = [True] + [(getattr(rows[i], 'anchor', False) and rows[i-1].end <= rows[i].start)
                          or rows[i].start - rows[i-1].end >= 1.5 for i in range(1, n)]
     gaps = [boundary_gap(getattr(r, "text", ".")) for r in rows]
+    # Only after ordinary pacing fails, allow a short queue in continuous
+    # dialogue. Keep phrase boundaries distinct from shortened sentence gaps.
+    phrase = [gap < .32 for gap in gaps]
+    if recover:
+        gaps = [min(.20, gap) for gap in gaps]
     # Reserve genuine breaks, including the end of a chapter. Do not fill music
     # or a demonstration with narration merely because there is time available.
     ends = [total] * n
@@ -83,7 +92,8 @@ def plan_dialogue(rows, durations, total, cap, delta=.1):
         latest = [0.] * n
         for i in reversed(range(n)):
             deadline = ends[i] if i == n-1 else min(ends[i], latest[i+1] - gaps[i])
-            latest[i] = min(rows[i].start + 1.5, deadline - durations[i] / peak)
+            lag = RECOVERY_LAG_LIMIT if recover and not anchored[i] else 1.5
+            latest[i] = min(rows[i].start + lag, deadline - durations[i] / peak)
             earliest = max(0., rows[i].start - (0 if anchored[i] else 1.5))
             if latest[i] < earliest - 1e-7:
                 return None
@@ -91,7 +101,7 @@ def plan_dialogue(rows, durations, total, cap, delta=.1):
         for i, row in enumerate(rows):
             cursor = positions[-1][1] + gaps[i-1] if i else 0.
             target = min(row.start, latest[i])
-            if i and not anchored[i] and gaps[i-1] < .32:
+            if i and not anchored[i] and phrase[i-1]:
                 # Put unavoidable slack before the phrase rather than inside it.
                 allowance = 2. if gaps[i-1] == .05 else 1.5
                 target = min(target, max(row.start - allowance, cursor))
@@ -109,6 +119,21 @@ def plan_dialogue(rows, durations, total, cap, delta=.1):
                 return None
             rates.append(min(peak, rate))
             positions.append((start, start + durations[i] / rates[-1]))
+        if recover:
+            # A delayed start must be paid back within this short run. A
+            # chapter boundary or trailing silence cannot absorb the debt.
+            queued = 0
+            for i, (start, end) in enumerate(positions):
+                if start > rows[i].start + 1.5 + 1e-6:
+                    queued += 1
+                    if queued > RECOVERY_GROUPS or anchored[i] or getattr(rows[i], 'anchor', False):
+                        return None
+                else:
+                    queued = 0
+                if queued and (i == n - 1 or anchored[i+1]):
+                    if end > rows[i].end + 1e-6:
+                        return None
+                    queued = 0
         return Plan(positions, rates, base)
 
     # The effective window excludes reserved silences. Backward deadlines

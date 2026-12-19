@@ -132,3 +132,19 @@ test('timing links and highlights stay in the dubbing script',()=>{
  assert.ok(h.find('div',p=>p['data-testid']==='character-review'));
  h.setRoute('dubbing');assert.ok(notice());assert.equal(h.writes.length,0);
 });
+
+test('shared passage spans only contiguous dubbing rows with identical source indices and text',()=>{
+ const h=harness();
+ h.setTask({task_id:'A',filename:'a.mp4',target_lang:'Chinese',translations:{Chinese:'zh'}});
+ const rows=Array.from({length:7},(_,index)=>({index,start:index,end:index+1,
+   source_text:index===5?'other':'shared',source_indices:index===4?[7]:[2,3],target_text:'translation '+index}));
+ h.setData({rows});h.setRoute('dubbing');
+ const cells=label=>h.render().filter(n=>n.type==='td'&&n.props['data-label']===label);
+ assert.deepEqual(cells('source').map(n=>n.props.rowSpan),[4,1,1,1]);
+ assert.equal(cells('target').length,7);
+ h.find('span',p=>p['aria-label']==='target #4').props.onClick();
+ assert.equal(h.find('textarea',()=>true).props.value,'translation 3');
+ h.find('button',p=>p.children==='cancel').props.onClick();
+ h.setRoute('subtitles');assert.equal(cells('source').length,7);
+ assert.equal(h.writes.length,0);
+});

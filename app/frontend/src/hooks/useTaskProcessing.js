@@ -666,8 +666,13 @@ export function useTaskProcessing({ task, onTaskRefresh, subtitleStyle: provided
     await refresh();
   };
 
+  const hideDubStatus = route === 'subtitles' && !running &&
+    (currentStage === 'dub' || ['awaiting_dubbing_edit', 'awaiting_compression'].includes(status));
   const displayState = selectedWorkflowState(
-    { status, progress, currentStage, message, running }, completedStages, requiredStages, t,
+    hideDubStatus
+      ? { status: 'ready', progress: 0, currentStage: '', message: t('readyToProcess'), running: false }
+      : { status, progress, currentStage, message, running },
+    completedStages, requiredStages, t,
   );
   if (route === 'dubbing' && !displayState.running && ['ready', 'completed'].includes(displayState.status)
       && task?.dubbing_review?.status === 'required' && task.dubbing_review.target_lang === targetLang) {

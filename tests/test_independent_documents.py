@@ -296,3 +296,22 @@ def test_worker_start_after_idle_check_is_retryable_busy(tmp_path,monkeypatch):
     with pytest.raises(HTTPException) as exc:api.save('t','source','translation',api.Save(expected_revision=revision,rows=[api.Edit(index=0,source_text='changed')]))
     assert exc.value.headers['X-Document-Error-Code']=='busy'
     assert json.loads(path.read_text())['segments'][0]['text']=='hello'
+
+
+def test_character_review_is_local_to_each_document_and_blocks_synthesis(tmp_path):
+    path = tmp_path / 'zh.json'
+    path.write_text(json.dumps({'segments': [dict(start=0, end=2, text='场景就 ожи活了')]}))
+    history = History(dict(task_id='t', target_lang='Chinese', translations={'Chinese': str(path)}))
+    docs = Documents(history, tmp_path)
+    docs.ensure('t', 'Chinese')
+    draft = docs.read('t', 'Chinese', 'dubbing')
+    assert draft['rows'][0]['character_review']
+    with pytest.raises(ValueError, match='rows: 1'):
+        docs.begin_generation('t', 'Chinese', {})
+    docs.save('t', 'Chinese', 'dubbing', draft['revision'], [dict(index=0, confirm_characters=True)])
+    assert docs.read('t', 'Chinese', 'translation')['rows'][0]['character_review']
+    assert docs.begin_generation('t', 'Chinese', {})['token']
+    draft = docs.read('t', 'Chinese', 'dubbing')
+    docs.save('t', 'Chinese', 'dubbing', draft['revision'], [dict(index=0, target_text='场景ж活了')])
+    with pytest.raises(ValueError, match='rows: 1'):
+        docs.begin_generation('t', 'Chinese', {})

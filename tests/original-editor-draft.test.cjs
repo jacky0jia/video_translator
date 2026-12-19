@@ -13,7 +13,7 @@ function harness(){
  if(name.includes('subtitlePreviewLayout'))return{subtitlePreviewLayout:()=>({imageWidth:0,fontSize:18})};
  if(name.includes('subtitleDisplay'))return{buildSubtitleDisplay:tracks=>{displays.push(tracks);return{blocks:[],invalidRows:[]};},placeSubtitleBlocks:()=>[],subtitleBlocksAt:()=>[]};
  if(name.includes('transcriptionReview'))return{transcriptionReview:()=>[]};
- if(name.includes('dubbingReview'))return{dubbingReviewView:()=>({rows:[],issues:[]})};
+ if(name.includes('dubbingReview'))return{dubbingReviewView:r=>({active:!!r,rows:r?.rows||[],issues:[]})};
  if(name.includes('subtitleReview'))return{subtitleReviewRows:()=>[]};
  return{};
  };
@@ -119,4 +119,16 @@ test('busy 409 retains retryable draft and pinned revision; true conflict stays 
  const c=harness();c.mount();c.setRoute('dubbing');c.find('span',p=>p['aria-label']==='target #1').props.onClick();c.find('textarea',()=>true).props.onChange({target:{value:'conflicted'}});
  c.setError(Object.assign(new Error('revision'),{status:409}));await c.find('button',p=>p.children==='save').props.onClick();
  assert.equal(c.find('button',p=>p.children==='save').props.disabled,true);assert.equal(c.find('textarea',()=>true).props.value,'conflicted');
+});
+
+test('timing links and highlights stay in the dubbing script',()=>{
+ const h=harness();
+ h.setTask({task_id:'A',filename:'a.mp4',target_lang:'Chinese',translations:{Chinese:'zh'},dubbing_review:{rows:[1]}});
+ const notice=()=>h.find('div',p=>p['data-testid']==='dubbing-sync-notice');
+ const marked=()=>h.find('tr',p=>p.id==='subtitle-row-1').props.className.includes('bg-rose');
+ h.setRoute('dubbing');assert.ok(notice());assert.ok(marked());
+ h.setRoute('subtitles');assert.equal(notice(),undefined);assert.equal(marked(),false);
+ h.setData({rows:[{index:0,start:0,end:1,target_text:'场景ожи',character_review:true}]});
+ assert.ok(h.find('div',p=>p['data-testid']==='character-review'));
+ h.setRoute('dubbing');assert.ok(notice());assert.equal(h.writes.length,0);
 });

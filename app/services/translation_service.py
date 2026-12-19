@@ -9,6 +9,8 @@ from typing import Callable, List, Optional
 
 import httpx
 
+from app.services.translation_quality import suspicious_translation
+
 from app.core.config import settings
 from app.core.provider_lifecycle import NoopProviderLifecycle, ProviderLifecycle, provider_stage
 from app.core.schemas import TranscriptionResult, TranscriptionSegment
@@ -429,7 +431,9 @@ class TranslationService:
                         fit_to_duration=True, strict_length=True,
                         existing_translations=[previous],
                     )
-                    if len(candidates) != 1 or not self._safe_shorter_translation(previous, candidates[0]):
+                    if (len(candidates) != 1
+                            or not self._safe_shorter_translation(previous, candidates[0])
+                            or suspicious_translation(source.segments[index].text, candidates[0], target_lang)):
                         continue
                     rewritten[index] = translated.segments[index].model_copy(update={"text": candidates[0].strip()})
                     changed.append(index)
@@ -652,6 +656,24 @@ class TranslationService:
                     # Character budgets are only a prompt hint. Do not rewrite a
                     # valid translation before measuring the actual TTS audio.
 
+                    # Check the final output, including alignment retries. Keep the
+                    # original visible for review if a focused retry fails.
+                    for offset, text in enumerate(batch_translations):
+                        row = i + offset
+                        segment = all_segments[row]
+                        if self._translation_failed(text) or not suspicious_translation(segment.text, text, target_lang):
+                            continue
+                        try:
+                            retry = await self.translate_batch(
+                                [segment], all_segments[max(0, row - 2):row],
+                                all_segments[row + 1:row + 3], target_lang,
+                                fit_to_duration=fit_to_duration,
+                            )
+                            if (len(retry) == 1 and not self._translation_failed(retry[0])
+                                    and not suspicious_translation(segment.text, retry[0], target_lang)):
+                                batch_translations[offset] = retry[0]
+                        except Exception as exc:
+                            logger.warning("Script check retry failed for row %s: %s", row + 1, exc)
                     translated_texts.extend(batch_translations)
 
                     if progress_callback:

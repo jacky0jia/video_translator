@@ -5,6 +5,8 @@ import math
 from pathlib import Path
 from uuid import uuid4
 
+from app.services.translation_quality import suspicious_translation
+
 
 class DocumentConflict(ValueError):
     pass
@@ -122,6 +124,12 @@ class Documents:
         elif context == "dubbing":
             data = self.load(state["path"]) if state.get("path") else {"segments": []}
             revision = state.get("revision", "0")
+            if state.get("upstream") and task.get("transcription_path") and any(
+                    "source_text" not in row for row in data["segments"]):
+                try:
+                    source = self.load(task["transcription_path"])
+                except (OSError, ValueError):
+                    source = None
             if state.get("upstream"):
                 try:
                     changed = state["upstream"] != digest(self.translation(task, lang))
@@ -143,8 +151,12 @@ class Documents:
             if context == 'dubbing' and 'source_text' in row:
                 item['source_text'] = row['source_text']
                 item['source_indices'] = row.get('source_indices', [i])
-            if source:
+            if source and "source_text" not in item and i < len(source["segments"]):
                 item["source_text"] = source["segments"][i]["text"]
+            if (suspicious_translation(item.get("source_text"), row["text"], lang)
+                    and (state.get("confirmed_characters", {}).get(str(i)) if context == "dubbing"
+                         else row.get("confirmed_characters")) != digest([lang, row["text"]])):
+                item["character_review"] = True
             rows.append(item)
         audio = "missing"
         if state.get("audio_id"):
@@ -166,6 +178,7 @@ class Documents:
         seen = set()
         timing = False
         spoken = False
+        confirmed = False
         source_changed = False
         original = digest(data)
         for edit in edits:
@@ -186,7 +199,18 @@ class Documents:
                 if not isinstance(edit["target_text"], str):
                     raise ValueError("Invalid target text")
                 spoken |= row["text"] != edit["target_text"]
+                if row["text"] != edit["target_text"]:
+                    row.pop("confirmed_characters", None)
                 row["text"] = edit["target_text"]
+            if edit.get("confirm_characters"):
+                if not view["rows"][i].get("character_review") or row["text"] != view["rows"][i]["target_text"]:
+                    raise ValueError("Confirm only unchanged flagged text")
+                token = digest([lang, row["text"]])
+                if dubbing:
+                    state = {**state, "confirmed_characters": {**state.get("confirmed_characters", {}), str(i): token}}
+                else:
+                    row["confirmed_characters"] = token
+                confirmed = True
             if "start" in edit or "end" in edit:
                 check_times(edit.get("start"), edit.get("end"))
                 changes = dict(start=edit["start"], end=edit["end"])
@@ -216,7 +240,7 @@ class Documents:
                 path = self.snapshot(task, dict(path=state["path"], audio=state["audio_id"], rows=rows))
                 created.append(path)
                 state = {**state, "timing": path, "video_path": None}
-            if spoken or timing:
+            if spoken or timing or confirmed:
                 self.publish(task, lang, {**state, "revision": uuid4().hex}, created)
         else:
             updates = {}
@@ -291,6 +315,11 @@ class Documents:
         self.ensure(key, lang)
         task = self.task(key)
         state = self.state(task, lang)
+        review = [str(row["index"] + 1) for row in self._view(task, lang, "dubbing")["rows"]
+                  if row.get("character_review")]
+        if review:
+            raise ValueError("请检查配音稿中的异常字符 / Review unexpected characters in dubbing rows: "
+                             + ", ".join(review))
         run = dict(token=uuid4().hex, revision=state["revision"], script_path=state["path"],
                    inputs=digest([lang, self.load(state["path"]), options]))
         self.publish(task, lang, {**state, "run": run, "generation_options": options}, fields={"dubbing_generation_token": run["token"], "render_owner": None})

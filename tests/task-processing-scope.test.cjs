@@ -882,3 +882,15 @@ test('artifact snapshots refresh unchanged manuscripts when audio and mux identi
  assert.equal(h.refreshes.length,before+1);assert.equal(h.view.running,true);
  h.event({...event,state_revision:31,status:'pipeline_rendering',dubbing_artifact_revisions:{Chinese:'new-mux'}});await h.settle();assert.equal(h.refreshes.length,before+2);
 });
+
+test('switching to subtitles hides pending dubbing actions without clearing them', async () => {
+  for (const status of ['awaiting_dubbing_edit', 'awaiting_compression']) {
+    const h = await ready(manualTask({ status, pipeline_status:status }));
+    h.view.setRoute('subtitles'); h.render();
+    assert.equal(h.view.status, 'ready');
+    assert.equal(h.view.currentStage, '');
+    assert.equal(h.view.message, 'readyToProcess');
+    h.view.setRoute('dubbing'); h.render();
+    assert.equal(h.view.status, status);
+  }
+});

@@ -24,6 +24,7 @@ class Edit(BaseModel):
     index: int
     source_text: str | None = None
     target_text: str | None = None
+    confirm_characters: bool = False
     start: float | None = None
     end: float | None = None
 

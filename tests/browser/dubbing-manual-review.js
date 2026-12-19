@@ -62,13 +62,13 @@ async page => {
   const notice = page.getByTestId('dubbing-sync-notice'), primary = page.locator('.app-process-primary');
   await open(); await page.locator('.app-status-awaiting_dubbing_edit').waitFor();
   await notice.waitFor();
-  if ((await notice.getByRole('link').allTextContents()).join(',') !== '#6,#7') throw Error('Original-row mapping or bounds are wrong');
+  if ((await notice.getByRole('button').allTextContents()).join(',') !== '#6,#7') throw Error('Original-row mapping or bounds are wrong');
   if (!(await notice.innerText()).includes('7.50s')) throw Error('Measurements are missing');
   if (!(await page.locator('#subtitle-row-6').getAttribute('class')).includes('bg-rose')) throw Error('Problem row is not marked');
   if ((await page.locator('#subtitle-row-1').getAttribute('class')).includes('bg-rose')) throw Error('Speech group number was used as source row number');
   if (await primary.count() !== 1 || await primary.isDisabled()) throw Error('Existing continue button was not reused');
   passed.push('original-rows-measurements-and-existing-button');
-  await notice.getByRole('link', { name: '#7', exact: true }).click();
+  await notice.getByRole('button', { name: '#7', exact: true }).click();
   await page.waitForFunction(() => document.activeElement?.id === 'subtitle-row-7');
   passed.push('row-link-expands-scrolls-and-focuses');
   await page.reload(); await page.locator('.app-task-card').filter({ hasText: task.filename }).click();
@@ -84,7 +84,7 @@ async page => {
     await page.getByRole('button', { name: `Target #${row}`, exact: true }).click();
     await page.locator('textarea').fill('Shorter.'); await page.getByRole('button', { name: 'Save', exact: true }).click();
     await page.locator('.app-status-awaiting_review').waitFor();
-    await notice.getByText('Subtitles changed. These are previous measurements; marks remain until speech is measured again.', { exact: true }).waitFor();
+    await notice.getByText('The dubbing script changed. These are previous measurements; marks remain until speech is measured again.', { exact: true }).waitFor();
   };
   const resume = async () => {
     const response = page.waitForResponse(item => item.url().endsWith('/api/pipeline'));
@@ -93,14 +93,14 @@ async page => {
     if (!await primary.isDisabled()) throw Error('Resume is not locked while measuring');
   };
   await edit(6);
-  if ((await notice.getByRole('link').allTextContents()).join(',') !== '#6,#7') throw Error('Editing prematurely cleared old measurements');
+  if ((await notice.getByRole('button').allTextContents()).join(',') !== '#6,#7') throw Error('Editing prematurely cleared old measurements');
   await resume();
   task = { ...task, status: 'awaiting_dubbing_edit', pipeline_status: 'awaiting_dubbing_edit',
     dubbing_status: 'awaiting_edit', pipeline_stage: null, state_revision: task.state_revision + 1,
     dubbing_review: { status: 'required', target_lang: 'Chinese', rows: [7], issues: [issue([6])], needs_recheck: false } };
   await publish(); await page.locator('.app-status-awaiting_dubbing_edit').waitFor();
-  await page.waitForFunction(() => document.querySelector('[data-testid="dubbing-sync-notice"]')?.querySelectorAll('a').length === 1);
-  if (await notice.getByRole('link').innerText() !== '#7') throw Error('Resolved rows were not removed after remeasurement');
+  await page.waitForFunction(() => document.querySelector('[data-testid="dubbing-sync-notice"]')?.querySelectorAll('button').length === 1);
+  if (await notice.getByRole('button').innerText() !== '#7') throw Error('Resolved rows were not removed after remeasurement');
   passed.push('edited-text-remeasures-and-updates-only-remaining-rows');
   await edit(7); await resume();
   task = { ...task, state_revision: task.state_revision + 1, dubbing_review: null,

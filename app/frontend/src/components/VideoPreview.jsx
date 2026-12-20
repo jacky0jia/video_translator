@@ -541,27 +541,39 @@ function OriginalVideoPreview({ task, subtitleStyle, onSubtitleStyleChange, show
           <p className="mt-1 text-xs">{t('subtitleLoadReadOnly')}</p>
           <button type="button" onClick={document.reload} className="mt-2 underline">{t('retrySubtitleLoad')}</button>
         </div>)}
-        {characterRows.size > 0 && <div role="alert" data-testid="character-review" className="mb-3 rounded-lg border border-amber-400 p-3 text-sm">
-          <p>{t('characterReview')}</p>
-          <div className="mt-2 flex flex-wrap gap-2">{[...characterRows].map(row =>
+        {characterRows.size > 0 && <div role="alert" data-testid="character-review" className="app-review-strip rounded-lg border border-amber-300 bg-amber-50 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
+          <details key={JSON.stringify([task.task_id, documentLanguage, previewRoute])}>
+            <summary className="cursor-pointer font-medium">{t('reviewCharacters')} · {characterRows.size}</summary>
+            <p>{t('characterReview')}</p>
+          </details>
+          <div className="app-review-links">{[...characterRows].map(row =>
             <button key={row} type="button" className="rounded border border-amber-500 px-2 underline" onClick={() => jumpToSubtitleRow(row)}>#{row}</button>)}</div>
         </div>}
-        {dubbingReview.active && <div role="note" data-testid="dubbing-sync-notice" className="mb-3 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-sm text-rose-950 dark:border-rose-700 dark:bg-rose-950/40 dark:text-rose-100">
-          <p>{t('dubbingSyncNotice')}</p>
-          {task.dubbing_review.needs_recheck && <p className="mt-1">{t('dubbingSyncRecheck')}</p>}
-          {!dubbingReview.issues.length && <p className="mt-1">{t('dubbingSyncNoMeasurements')}</p>}
-          <div className="mt-2 flex flex-wrap gap-2">{dubbingReview.rows.map(row => <button type="button" key={row} onClick={() => jumpToSubtitleRow(row)} className="rounded border border-rose-500 px-2 py-0.5 underline">#{row}</button>)}</div>
-          {dubbingReview.issues.length > 0 && <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs">{dubbingReview.issues.map((issue, index) => <li key={index}>#{issue.rows.join(', #')}: {issue.measured ? dubbingIssueMessage(issue, t(issue.fit_seconds <= issue.available_seconds && Number.isFinite(issue.delay_seconds)
-                    ? 'dubbingSyncDelayedStart' : Number.isFinite(issue.nominal_available_seconds) && Number.isFinite(issue.delay_seconds)
-                      ? 'dubbingSyncScheduleMeasurements' : 'dubbingSyncMeasurements')) : t('dubbingSyncNoMeasurements')}</li>)}</ul>}
+        {dubbingReview.active && <div role="note" data-testid="dubbing-sync-notice" className="app-review-strip rounded-lg border border-rose-300 bg-rose-50 text-sm text-rose-950 dark:border-rose-700 dark:bg-rose-950/40 dark:text-rose-100">
+          <details key={JSON.stringify([task.task_id, documentLanguage, previewRoute])}>
+            <summary className="cursor-pointer font-medium">{t(task.dubbing_review.needs_recheck ? 'reviewSpeechOld' : 'reviewSpeech')} · {dubbingReview.rows.length}</summary>
+            <p>{t('dubbingSyncNotice')}</p>
+            {task.dubbing_review.needs_recheck && <p className="mt-1">{t('dubbingSyncRecheck')}</p>}
+            {!dubbingReview.issues.length && <p className="mt-1">{t('dubbingSyncNoMeasurements')}</p>}
+            {dubbingReview.issues.length > 0 && <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs">{dubbingReview.issues.map((issue, index) => <li key={index}>#{issue.rows.join(', #')}: {issue.measured ? dubbingIssueMessage(issue, t(issue.fit_seconds <= issue.available_seconds && Number.isFinite(issue.delay_seconds)
+                      ? 'dubbingSyncDelayedStart' : Number.isFinite(issue.nominal_available_seconds) && Number.isFinite(issue.delay_seconds)
+                        ? 'dubbingSyncScheduleMeasurements' : 'dubbingSyncMeasurements')) : t('dubbingSyncNoMeasurements')}</li>)}</ul>}
+          </details>
+          <div className="app-review-links">{dubbingReview.rows.map(row => <button type="button" key={row} onClick={() => jumpToSubtitleRow(row)} className="rounded border border-rose-500 px-2 py-0.5 underline">#{row}</button>)}</div>
         </div>}
-        {asrHints.length > 0 && <div role="note" data-testid="asr-review-notice" className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
-          <p>{t('asrReviewNotice')}</p>
-          <div className="mt-2 flex flex-wrap gap-2">{asrHints.map(({ row, reason }) => <button key={row} type="button" title={t(reason)} className="rounded border border-amber-500 px-2 py-0.5 underline" onClick={() => jumpToSubtitleRow(row)}>#{row}</button>)}</div>
+        {asrHints.length > 0 && <div role="note" data-testid="asr-review-notice" className="app-review-strip rounded-lg border border-amber-300 bg-amber-50 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
+          <details key={JSON.stringify([task.task_id, documentLanguage, previewRoute])}>
+            <summary className="cursor-pointer font-medium">{t('reviewSource')} · {asrHints.length}</summary>
+            <p>{t('asrReviewNotice')}</p>
+          </details>
+          <div className="app-review-links">{asrHints.map(({ row, reason }) => <button key={row} type="button" title={t(reason)} className="rounded border border-amber-500 px-2 py-0.5 underline" onClick={() => jumpToSubtitleRow(row)}>#{row}</button>)}</div>
         </div>}
-        {displayIssueRows.size > 0 && <div role="note" data-subtitle-overflow className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
-          <p>{t('subtitleOverflowNotice')}</p>
-          <div className="mt-2 flex flex-wrap gap-2">{[...displayIssueRows].sort((a, b) => a - b).map(row => <button key={row} type="button" className="rounded border border-amber-500 px-2 py-0.5 underline" onClick={() => jumpToSubtitleRow(row)}>#{row}</button>)}</div>
+        {displayIssueRows.size > 0 && <div role="note" data-subtitle-overflow className="app-review-strip rounded-lg border border-amber-300 bg-amber-50 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
+          <details key={JSON.stringify([task.task_id, documentLanguage, previewRoute])}>
+            <summary className="cursor-pointer font-medium">{t('reviewLayout')} · {displayIssueRows.size}</summary>
+            <p>{t('subtitleOverflowNotice')}</p>
+          </details>
+          <div className="app-review-links">{[...displayIssueRows].sort((a, b) => a - b).map(row => <button key={row} type="button" className="rounded border border-amber-500 px-2 py-0.5 underline" onClick={() => jumpToSubtitleRow(row)}>#{row}</button>)}</div>
         </div>}
         {reviewRows.size > 0 && <div role="note" className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
           <p>{t('alignmentReviewNotice')}</p>
@@ -587,7 +599,7 @@ function OriginalVideoPreview({ task, subtitleStyle, onSubtitleStyleChange, show
           </button>
         </div>
         {!subtitleCollapsed && (
-        <div className="app-subtitle-table-wrap max-h-80 overflow-y-auto border border-gray-200 dark:border-slate-700 rounded-lg overflow-x-auto">
+        <div className="app-subtitle-table-wrap max-h-[clamp(20rem,40vh,32rem)] overflow-y-auto border border-gray-200 dark:border-slate-700 rounded-lg overflow-x-auto">
           <table role="table" className="app-subtitle-table w-full min-w-[28rem] text-left text-sm">
             <thead className="bg-gray-100 dark:bg-slate-700 sticky top-0">
               <tr>
@@ -675,7 +687,7 @@ function OriginalVideoPreview({ task, subtitleStyle, onSubtitleStyleChange, show
                       ) : (
                         <span role={tgt ? 'button' : undefined} tabIndex={tgt ? 0 : undefined} aria-disabled={documentBusy} title={documentBusy ? t('documentBusyEdit') : undefined} aria-label={tgt ? `${t('target')} #${i + 1}` : undefined} onClick={tgt ? () => startEdit(i, 'target') : undefined}
                           onKeyDown={e => { if (tgt && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); startEdit(i, 'target'); } }}
-                          className="block min-h-[1.5rem] text-yellow-600 dark:text-yellow-300 cursor-pointer">{tgt ? tgt.text || <span className="text-slate-400">{t('emptySubtitleEdit')}</span> : ''}</span>
+                          className="block min-h-[1.5rem] text-amber-900 dark:text-yellow-300 cursor-pointer">{tgt ? tgt.text || <span className="text-slate-400">{t('emptySubtitleEdit')}</span> : ''}</span>
                       )}
                     </td>
                   </tr>

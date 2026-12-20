@@ -148,3 +148,17 @@ test('shared passage spans only contiguous dubbing rows with identical source in
  h.setRoute('subtitles');assert.equal(cells('source').length,7);
  assert.equal(h.writes.length,0);
 });
+
+test('review explanations can fold while character row jumps stay available',()=>{
+ const h=harness();
+ h.setTask({task_id:'A',filename:'a.mp4',target_lang:'Chinese',translations:{Chinese:'zh'}});
+ h.setData({rows:[{index:0,start:0,end:1,target_text:'line',character_review:true}]});
+ const note=h.find('div',p=>p['data-testid']==='character-review');
+ const [details,links]=note.props.children;
+ assert.equal(details.type,'details');
+ assert.equal(details.props.open,undefined);
+ assert.equal(details.props.children[0].type,'summary');
+ assert.equal(links.props.children[0].type,'button');
+ links.props.children[0].props.onClick();
+ assert.equal(h.writes.length,0);
+});

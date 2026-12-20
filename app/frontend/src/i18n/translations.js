@@ -1,5 +1,10 @@
 export const translations = {
   en: {
+    reviewCharacters: 'Check characters',
+    reviewSpeech: 'Check dubbing timing',
+    reviewSpeechOld: 'Previous timing · recheck',
+    reviewSource: 'Listen to verify',
+    reviewLayout: 'Check subtitle layout',
     proofTitle: 'Bilingual review',
     proofDownload: 'Download a review copy',
     proofInstructions: 'In Excel, fill in column F. In JSON, edit revision. Leave it blank to keep the existing text. In SRT, edit only the translation below each source and keep the filename. Preserve row numbers and times.',
@@ -532,6 +537,11 @@ export const translations = {
     kokoroPathHint: 'Leave empty to auto-download to models/kokoro/',
   },
   zh: {
+    reviewCharacters: '检查异常字符',
+    reviewSpeech: '检查配音时长',
+    reviewSpeechOld: '上次测量 · 待复查',
+    reviewSource: '建议试听原声',
+    reviewLayout: '检查字幕排版',
     proofTitle: '双语校对',
     proofDownload: '导出校对稿',
     proofInstructions: 'Excel 请填写 F 列「修订译文」，JSON 请填写 revision，留空保留原译文。SRT 只改每条原文下方的译文，保留文件名。请勿改动行号和时间。',

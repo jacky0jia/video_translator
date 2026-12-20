@@ -43,6 +43,7 @@ async page => {
   await openTask();
   const notice = page.getByTestId('asr-review-notice');
   if (await notice.getByRole('button').count() !== 8) throw Error('Expected opening, six repeated rows and ending');
+  await notice.locator('summary').click();
   if (!await notice.innerText().then(text => text.includes('not confirmed errors'))) throw Error('Review was presented as a definite error');
   await page.getByTitle('Collapse subtitle preview').click();
   await notice.getByRole('button', { name: '#7', exact: true }).click();

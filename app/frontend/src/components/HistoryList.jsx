@@ -102,8 +102,14 @@ export default function HistoryList({ tasks, onSelect, onRefresh, onDelete, onDe
                     />
                   )}
                   <div className="flex-1 min-w-0">
-                    <div className="flex justify-between items-start gap-2">
-                      <span className="min-w-0 overflow-hidden text-ellipsis break-all text-sm font-medium text-slate-900 [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2] dark:text-white">{task.filename}</span>
+                    <span title={task.filename} className="line-clamp-2 text-sm font-medium text-slate-900 [overflow-wrap:anywhere] dark:text-white">{task.filename}</span>
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-x-1">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+                        <span>{task.created_at?.split('T')[0]}</span>
+                        {(task.target_lang || task.language) && (
+                          <span className="max-w-full truncate rounded-full bg-indigo-100 px-2 py-0.5 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300" title={task.target_lang || task.language}>{task.target_lang || task.language}</span>
+                        )}
+                      </div>
                       <div className="flex items-center gap-1 shrink-0">
                           {onRetry && (
                           <button
@@ -128,12 +134,6 @@ export default function HistoryList({ tasks, onSelect, onRefresh, onDelete, onDe
                           </button>
                         )}
                       </div>
-                    </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      {task.created_at?.split('T')[0]}
-                      {(task.target_lang || task.language) && (
-                        <span className="ml-2 rounded-full bg-indigo-100 px-2 py-0.5 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">{task.target_lang || task.language}</span>
-                      )}
                     </div>
                     {['uploading','pending','extracting_audio','waiting_for_gpu','switching_model','transcribing','translating','pipeline_transcribing','pipeline_translating','pipeline_dubbing'].includes(task.status) && (
                       <div className="mt-2 h-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700"><div className="h-full rounded-full bg-indigo-500 transition-all" style={{ width: `${Math.max(4, task.progress_percent || 0)}%` }} /></div>

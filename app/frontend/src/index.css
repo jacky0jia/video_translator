@@ -269,3 +269,26 @@ body { margin: 0; min-width: 320px; background: #f4f7fb; }
 .animate-fade-in-down {
   animation: fade-in-down 0.4s ease-out both;
 }
+
+/* Keep row jumps available while the longer explanations are folded. */
+.app-review-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .375rem .75rem;
+  padding: .375rem .75rem;
+  margin-bottom: .5rem;
+}
+.app-review-strip details[open] { flex-basis: 100%; min-width: 0; }
+.app-review-strip summary { padding-block: .125rem; }
+.app-review-strip details > p { margin-top: .375rem; }
+.app-review-links {
+  display: flex;
+  flex: 1 1 6rem;
+  flex-wrap: wrap;
+  gap: .375rem;
+  max-height: 5.75rem;
+  overflow-y: auto;
+  padding: .125rem;
+}
+.app-review-links:empty { display: none; }

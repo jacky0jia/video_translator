@@ -63,6 +63,7 @@ async page => {
   await open(); await page.locator('.app-status-awaiting_dubbing_edit').waitFor();
   await notice.waitFor();
   if ((await notice.getByRole('button').allTextContents()).join(',') !== '#6,#7') throw Error('Original-row mapping or bounds are wrong');
+  await notice.locator('summary').click();
   if (!(await notice.innerText()).includes('7.50s')) throw Error('Measurements are missing');
   if (!(await page.locator('#subtitle-row-6').getAttribute('class')).includes('bg-rose')) throw Error('Problem row is not marked');
   if ((await page.locator('#subtitle-row-1').getAttribute('class')).includes('bg-rose')) throw Error('Speech group number was used as source row number');
@@ -84,6 +85,7 @@ async page => {
     await page.getByRole('button', { name: `Target #${row}`, exact: true }).click();
     await page.locator('textarea').fill('Shorter.'); await page.getByRole('button', { name: 'Save', exact: true }).click();
     await page.locator('.app-status-awaiting_review').waitFor();
+    if (!await notice.locator('details').evaluate(node => node.open)) await notice.locator('summary').click();
     await notice.getByText('The dubbing script changed. These are previous measurements; marks remain until speech is measured again.', { exact: true }).waitFor();
   };
   const resume = async () => {

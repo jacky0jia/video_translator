@@ -212,6 +212,37 @@ class LlamaTTSArtifactTests(unittest.TestCase):
 
 
 class LlamaTTSWorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_noise_retries_only_same_text_on_same_device_and_is_bounded(self):
+        for recover in (True, False):
+            with self.subTest(recover=recover), tempfile.TemporaryDirectory() as temp:
+                calls = []
+
+                async def factory(*args, **kwargs):
+                    calls.append((args[args.index('-p') + 1], args[args.index('--tts-speaker-file') + 1],
+                                  'CUDA0' in args))
+                    path = Path(args[args.index('-o') + 1])
+                    if recover and len(calls) == 2:
+                        write_wav(path, frames=72000)
+                    else:
+                        with wave.open(str(path), 'wb') as out:
+                            out.setparams((1, 2, 24000, 0, 'NONE', 'NONE'))
+                            out.writeframes(b'\x90\x00' * (24000 * 14) + b'\x00\x10' * (24000 * 3))
+                    return FakeProcess(returncode=0)
+
+                client = LlamaTTSWorkerClient(process_factory=factory)
+                await client.start(make_bundle(Path(temp)))
+                request = client.synthesize(text="测试城位于大陆的西海岸。", voice_id="zh_female_1", language="zh")
+                if recover:
+                    self.assertTrue((await request).startswith(b'RIFF'))
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'leading or trailing noise'):
+                        await request
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[0], calls[1])
+                self.assertTrue(calls[1][2])
+                self.assertIsNone(client.status['fallback_reason'])
+
+
     async def test_vulkan_enumeration_failure_falls_back_before_launch(self):
         with tempfile.TemporaryDirectory() as temp:
             config, calls = make_bundle(Path(temp)), []

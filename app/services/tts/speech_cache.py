@@ -10,7 +10,7 @@ import tempfile
 import wave
 
 from app.core.config import settings
-from app.services.tts.audio import has_runaway_pause
+from app.services.tts.audio import has_runaway_edge, has_runaway_pause
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +85,7 @@ class SpeechCache:
         payload = json.dumps(dict(self.context, text=text, voice=voice), sort_keys=True, ensure_ascii=False)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
-    def _valid_audio(self, audio: bytes) -> bool:
+    def _valid_audio(self, audio: bytes, text: str = "") -> bool:
         try:
             with wave.open(io.BytesIO(audio), "rb") as wav:
                 frames = wav.getnframes()
@@ -96,7 +96,8 @@ class SpeechCache:
                         and wav.getframerate() == self.sample_rate and frames > 0
                         and len(pcm) == frames * 2
                         and (self.context.get('provider') != 'qwen'
-                             or not has_runaway_pause(pcm, self.sample_rate)))
+                             or not (has_runaway_pause(pcm, self.sample_rate)
+                                     or has_runaway_edge(pcm, self.sample_rate, text))))
         except (OSError, EOFError, wave.Error):
             return False
 
@@ -107,7 +108,7 @@ class SpeechCache:
             audio = (self.root / f"{key}.wav").read_bytes()
             if (isinstance(metadata, dict) and metadata.get("key") == key
                     and metadata.get("sha256") == hashlib.sha256(audio).hexdigest()
-                    and self._valid_audio(audio)):
+                    and self._valid_audio(audio, text)):
                 return audio
         except (OSError, ValueError):
             pass
@@ -125,7 +126,7 @@ class SpeechCache:
                 temporary.unlink(missing_ok=True)
 
     def put(self, text: str, voice: str, audio: bytes) -> None:
-        if not self._valid_audio(audio):
+        if not self._valid_audio(audio, text):
             return
         key = self._key(text, voice)
         try:

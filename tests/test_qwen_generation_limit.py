@@ -132,3 +132,44 @@ def test_internal_pause_retries_both_clauses_in_order(tmp_path):
     worker._attempt = AsyncMock(side_effect=[problem.value, wav(3), wav(2)])
     asyncio.run(worker._attempt_with_recovery("第一句话。而且还有", "zh", object(), None, None))
     assert [attempt.args[0] for attempt in worker._attempt.await_args_list[1:]] == ["第一句话。", "而且还有"]
+
+
+def edge_audio(rate, *, trailing=False, noise=160, voice=4200):
+    signal = voice.to_bytes(2, 'little') * (rate * 3)
+    bed = noise.to_bytes(2, 'little') * (rate * 14)
+    buf = io.BytesIO()
+    with wave.open(buf, 'wb') as out:
+        out.setparams((1, 2, rate, 0, 'NONE', 'NONE'))
+        out.writeframes(signal + bed if trailing else bed + signal)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize('trailing', [False, True])
+def test_qwen_revalidates_existing_noisy_edges_without_evicting_other_rows(tmp_path, trailing):
+    from unittest.mock import patch
+    cache = SpeechCache(tmp_path, {'sample_rate': 22050, 'provider': 'qwen'}, speed=1., language='zh')
+    text = '测试城位于大陆的西海岸。'
+    bad = edge_audio(22050, trailing=trailing)
+    good = edge_audio(22050, voice=220, noise=140)
+    with patch('app.services.tts.speech_cache.has_runaway_edge', return_value=False):
+        cache.put(text, 'v', bad)
+        assert cache.get(text, 'v') == bad
+    cache.put('other', 'v', good)
+    assert cache.get(text, 'v') is None
+    assert cache.get('other', 'v') == good
+    cache.put(text, 'v', good)
+    cache.put(text, 'v', bad)
+    assert cache.get(text, 'v') == good
+    assert cache._valid_audio(bad, '长篇内容' * 10)
+    assert SpeechCache(tmp_path, {'sample_rate': 22050, 'provider': 'edge'},
+                       speed=1., language='zh')._valid_audio(bad, text)
+
+
+def test_noise_retry_honors_cancellation():
+    from app.services.tts.base import TTSCancelled
+    from app.workers.llama_tts_worker import LlamaTTSEdgeNoise
+    worker = LlamaTTSWorkerClient()
+    worker._attempt = AsyncMock(side_effect=LlamaTTSEdgeNoise('noise'))
+    with pytest.raises(TTSCancelled):
+        asyncio.run(worker._attempt_with_recovery('短句', 'zh', object(), lambda: True, None))
+    assert worker._attempt.await_count == 1

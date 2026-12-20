@@ -70,3 +70,32 @@ def has_runaway_pause(pcm: bytes, rate: int) -> bool:
                and np.count_nonzero(rms[:left] >= voice * .5) >= 10
                and np.count_nonzero(rms[right:] >= voice * .5) >= 10
                for left, right in spans)
+
+
+def has_runaway_edge(pcm: bytes, rate: int, text: str) -> bool:
+    """Reject a long noise bed before/after Qwen speech, never crop quiet words."""
+    if rate < 50 or not text:
+        return False
+    duration = len(pcm) / (2 * rate)
+    # Count letters and digits rather than punctuation. Duration alone is
+    # unreliable for names, numbers, acronyms and deliberately slow speech.
+    units = sum(ch.isalnum() for ch in text)
+    if duration < max(7., units * .65):
+        return False
+
+    import numpy as np
+
+    step = rate // 50
+    samples = np.frombuffer(pcm, dtype='<i2')
+    frames = samples[:len(samples) // step * step].reshape(-1, step)
+    rms = np.sqrt(np.mean(frames.astype(float) ** 2, axis=1))
+    reference = float(np.percentile(rms, 98))
+    if reference <= 0 or np.count_nonzero(rms >= reference * .5) * step < rate * .3:
+        return False
+
+    # Require at least four seconds and half the clip at one edge, roughly
+    # 18 dB below the speaker and below -34 dBFS. Allow isolated noise spikes.
+    gate = min(654., reference * .12)
+    window = max(round(4 * rate / step), len(rms) // 2)
+    return any(np.count_nonzero(edge < gate) >= .97 * window
+               for edge in (rms[:window], rms[-window:]))

@@ -36,6 +36,10 @@ class LlamaTTSExecutionError(RuntimeError):
     """The verified executable could not start or complete synthesis."""
 
 
+class LlamaTTSEdgeNoise(RuntimeError):
+    """Retry this utterance intact without splitting names or changing voice."""
+
+
 class LlamaTTSInternalPause(RuntimeError):
     """An abnormal pause inside a single utterance warrants a split retry."""
 
@@ -292,7 +296,13 @@ class LlamaTTSWorkerClient:
                     break
         if split is None:
             try:
-                return await self._attempt(text, language, voice, should_cancel, timeout)
+                try:
+                    return await self._attempt(text, language, voice, should_cancel, timeout)
+                except LlamaTTSEdgeNoise:
+                    if should_cancel and should_cancel():
+                        raise TTSCancelled("llama-tts synthesis was cancelled")
+                    logger.warning("Abnormal noise before or after Qwen speech; retrying this utterance once")
+                    return await self._attempt(text, language, voice, should_cancel, timeout)
             except (LlamaTTSGenerationLimit, LlamaTTSInternalPause):
                 if _depth >= 2 or len(text) < (16 if _depth else 4):
                     raise
@@ -373,6 +383,9 @@ class LlamaTTSWorkerClient:
                     )
                 try:
                     audio = await asyncio.to_thread(self._read_valid_wav, output, normalized_text)
+                except (LlamaTTSEdgeNoise, LlamaTTSInternalPause, LlamaTTSGenerationLimit):
+                    # Preserve quality failures for local recovery, not CPU fallback.
+                    raise
                 except RuntimeError as exc:
                     raise LlamaTTSExecutionError(str(exc)) from exc
                 self._report(state="succeeded")
@@ -496,9 +509,11 @@ class LlamaTTSWorkerClient:
             raise LlamaTTSGenerationLimit("Qwen speech reached the generation limit and may repeat or be incomplete; retry synthesis, not translation compression")
         if channels != 1 or width != 2 or rate != 24_000 or duration < 0.1:
             raise RuntimeError("llama-tts WAV must be non-empty mono PCM-16 at 24000 Hz")
-        from app.services.tts.audio import has_runaway_pause
+        from app.services.tts.audio import has_runaway_edge, has_runaway_pause
         if len(pcm) != frames * 2:
             raise RuntimeError("llama-tts returned truncated PCM data")
+        if has_runaway_edge(pcm, rate, text):
+            raise LlamaTTSEdgeNoise("Qwen speech contains excessive leading or trailing noise. Retry dubbing.")
         if has_runaway_pause(pcm, rate):
             raise LlamaTTSInternalPause("Qwen speech has an abnormal internal pause. Retry synthesis.")
         if duration > max(30.0, len(text) * 1.5):

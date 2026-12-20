@@ -1,6 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { useToast } from '../contexts/ToastContext';
 import { useI18n } from '../contexts/I18nContext';
+import Proofreading from './Proofreading';
 import ProgressBar from './ProgressBar';
 import SubtitleStyleControls from './SubtitleStyleControls';
 import { parseSubtitleTime } from '../utils/subtitleTiming';
@@ -569,6 +570,10 @@ function OriginalVideoPreview({ task, subtitleStyle, onSubtitleStyleChange, show
         </div>}
         <div className="flex items-center justify-between mb-2">
           <h3 className="text-sm font-semibold text-slate-600 dark:text-slate-300">{t('subtitleTimeline')}</h3>
+          {documentRows.length > 0 && documentLanguage !== 'source' && <Proofreading
+            key={JSON.stringify([task.task_id, documentLanguage, previewRoute])}
+            taskId={task.task_id} language={documentLanguage} context={dubbing ? 'dubbing' : 'translation'}
+            editor={independent} disabled={documentBusy || savePending || !!editingCell} refresh={onTaskRefresh} />}
           <button
             onClick={() => setSubtitleCollapsed(v => !v)}
             title={subtitleCollapsed ? t('expandSubtitle') : t('collapseSubtitle')}

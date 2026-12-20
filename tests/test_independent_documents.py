@@ -315,3 +315,51 @@ def test_character_review_is_local_to_each_document_and_blocks_synthesis(tmp_pat
     docs.save('t', 'Chinese', 'dubbing', draft['revision'], [dict(index=0, target_text='场景ж活了')])
     with pytest.raises(ValueError, match='rows: 1'):
         docs.begin_generation('t', 'Chinese', {})
+
+
+@pytest.mark.parametrize("context", ["translation", "dubbing"])
+def test_proof_import_preview_apply_restore_and_isolation(tmp_path, monkeypatch, context):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api import dubbing_documents as api
+
+    paths = {}
+    for lang, text in [('source', 'Game'), ('zh', '游戏')]:
+        path = tmp_path / (lang + '.json')
+        path.write_text(json.dumps({'segments': [dict(start=0, end=2, text=text)]}))
+        paths[lang] = str(path)
+    history = History(dict(task_id='t', target_lang='zh', translations={'zh': paths['zh']},
+                           transcription_path=paths['source']))
+    Documents(history, tmp_path).ensure('t', 'zh')
+    monkeypatch.setattr(api, 'history_manager', history)
+    monkeypatch.setattr(api.settings, 'OUTPUT_DIR', tmp_path)
+    monkeypatch.setattr(api, '_ensure_tasks_idle', lambda *args, **kwargs: None)
+    app = FastAPI()
+    app.include_router(api.router, prefix='/api')
+    client = TestClient(app)
+    base = '/api/tasks/t/documents/zh/'
+    other = base + ('translation' if context == 'dubbing' else 'dubbing')
+    url = base + context
+    untouched = client.get(other).json()['rows']
+    view = client.get(url).json()
+    rev = view['revision']
+    proof = url + '/proof/json?revision=' + rev
+    original = copy.deepcopy(history.task)
+    doc = client.get(proof).json()
+    assert doc['rows'][0]['source'] == 'Game'
+    doc['rows'][0]['revision'] = '新译文'
+    upload = dict(file=('test.json', json.dumps(doc)))
+    assert client.post(other + '/proof/json?revision=' + client.get(other).json()['revision'],
+                       files=upload).status_code == 400
+    diff = client.post(proof, files=upload).json()
+    assert diff == dict(revision=rev, rows=[dict(index=0, target_text='新译文')])
+    assert history.task == original
+    body = dict(expected_revision=rev, rows=diff['rows'])
+    saved = client.put(url, json=body).json()
+    assert saved['rows'][0]['target_text'] == '新译文'
+    assert client.post(proof, files=upload).status_code == 409
+    assert client.put(url, json=body).status_code == 409
+    assert client.get(other).json()['rows'] == untouched
+    restore = dict(expected_revision=saved['revision'], rows=[dict(index=0, target_text='游戏')])
+    assert client.put(url, json=restore).json()['rows'] == view['rows']
+    assert client.get(other).json()['rows'] == untouched

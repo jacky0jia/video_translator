@@ -1,13 +1,17 @@
 from typing import Literal
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
+from zlib import error as CompressionError
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response, UploadFile
 from pydantic import BaseModel, ConfigDict
 
+from app.services import proofreading
 from app.api.tasks import _ensure_tasks_idle
 from app.core.output_paths import to_output_url
 from app.core.config import settings
 from app.core.history import history_manager
-from app.services.dubbing_documents import DocumentConflict, Documents
+from app.services.dubbing_documents import DocumentConflict, Documents, digest
 
 
 router = APIRouter(prefix="/tasks/{task_id}/documents/{language}")
@@ -96,3 +100,41 @@ async def from_source(task_id: str, language: str, request: Revision):
         conflict(documents, task_id, exc)
     except (ValueError, OSError) as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+ProofFormat = Literal['xlsx', 'json', 'srt']
+
+
+def proof_document(task_id, language, context, revision):
+    view = perform(task_id, 'read', language, context)
+    if not view['rows'] or language == 'source' or view['revision'] != revision:
+        raise HTTPException(409, 'version')
+    tag = 'proof-' + context + '-' + digest([task_id, language, context, revision, view['rows']])[:24]
+    return tag, view
+
+
+@router.get('/{context}/proof/{fmt}')
+def download_proof(task_id: str, language: str, context: Context, fmt: ProofFormat, revision: str):
+    tag, view = proof_document(task_id, language, context, revision)
+    try:
+        data = proofreading.export_file(tag, view, fmt)
+    except ValueError as exc:
+        raise HTTPException(400, 'size') from exc
+    return Response(data, media_type='application/octet-stream', headers={
+        'Content-Disposition': f'attachment; filename="{tag}.{fmt}"', 'Cache-Control': 'no-store'})
+
+
+@router.post('/{context}/proof/{fmt}')
+def preview_proof(task_id: str, language: str, context: Context, fmt: ProofFormat, revision: str,
+                  file: UploadFile):
+    tag, view = proof_document(task_id, language, context, revision)
+    raw = file.file.read(proofreading.MAX_BYTES + 1)
+    if len(raw) > proofreading.MAX_BYTES:
+        raise HTTPException(413, 'size')
+    try:
+        edits = proofreading.changes(tag, view, file.filename or '', raw, fmt)
+    except (ValueError, KeyError, BadZipFile, ParseError, RuntimeError, CompressionError, EOFError) as exc:
+        reason = str(exc)
+        raise HTTPException(400, reason if reason in {'size', 'rows', 'version', 'formula', 'locked', 'empty'}
+                            else 'invalid') from exc
+    return {'revision': revision, 'rows': edits}

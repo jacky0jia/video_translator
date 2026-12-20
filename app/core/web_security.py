@@ -3,6 +3,7 @@ from http.cookies import CookieError, SimpleCookie
 import ipaddress
 import logging
 import secrets
+import re
 from urllib.parse import urlsplit
 from urllib.parse import parse_qs
 
@@ -177,6 +178,12 @@ class LocalWebSecurityMiddleware:
             limit += MAX_MEDIA_BYTES
         elif path == '/api/dubbing/clone-sample':
             limit += MAX_CLONE_BYTES
+        elif scope['method'] in ('POST', 'PUT') and re.fullmatch(
+            r'/api/tasks/[^/]+/documents/[^/]+/(translation|dubbing)'
+            + (r'/proof/(xlsx|json|srt)' if scope['method'] == 'POST' else ''), path
+        ):
+            # Review files and atomic multi-row edits, including multipart overhead.
+            limit += 8 * 1024**2
         lengths = headers.getlist('content-length')
         if lengths:
             if len(lengths) != 1 or len(lengths[0]) > 20 or not lengths[0].isascii() or not lengths[0].isdigit():

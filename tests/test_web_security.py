@@ -212,6 +212,12 @@ class WebSecurityTests(unittest.IsolatedAsyncioTestCase):
         async with self.client() as client:
             response = await client.post('/api/probe', headers={'Content-Length': str(1024**2 + 1)})
             self.assertEqual(response.status_code, 413)
+            doc = '/api/tasks/t/documents/Chinese/dubbing'
+            for method, path in [('POST', doc + '/proof/xlsx'), ('PUT', doc)]:
+                allowed = await client.request(method, path, headers={'Content-Length': str(2 * 1024**2)})
+                self.assertEqual(allowed.status_code, 404)  # no document router on this test app
+                too_big = await client.request(method, path, headers={'Content-Length': str(10 * 1024**2)})
+                self.assertEqual(too_big.status_code, 413)
             for value in ('-1', 'abc', '9' * 100):
                 response = await client.post('/api/probe', headers={'Content-Length': value})
                 self.assertEqual(response.status_code, 400)

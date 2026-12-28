@@ -12,7 +12,7 @@ Video Translator brings transcription, subtitle translation, multilingual dubbin
 
 Local inference uses your own GPU or CPU instead of a paid cloud translation or speech API. You still need suitable hardware, disk space, electricity, and an initial internet connection to install models and dependencies. Model and upstream software terms apply; optional online providers have their own terms and may charge fees.
 
-> Current Windows portable release: [`v0.1.0-alpha.5`](https://github.com/jacky0jia/video_translator/releases/tag/v0.1.0-alpha.5). Privacy-corrected packaging of alpha.4, retaining its workflow, subtitle timing, and selective speech reuse improvements. This is an Alpha release: output quality and processing speed depend on your models and hardware.
+> Windows x64 portable · **v0.1.0-alpha.6** · [Releases](https://github.com/jacky0jia/video_translator/releases). Use **Bilingual review** above the subtitle table to exchange XLSX, JSON or SRT files. Subtitles and dubbing scripts have separate revisions.
 
 This release runs on the same computer as your browser. It blocks LAN access and cross-origin browser requests. Extract it into a new directory; retain your previous installation for rollback and migrate your settings and installed upstream components as described in the release notes. See [SECURITY.md](SECURITY.md) for the security scope and remaining limitations.
 
@@ -31,7 +31,7 @@ NVIDIA CUDA and CPU routes are accepted. Qwen dubbing also has an accepted Vulka
 
 ## Portable Windows core
 
-Download the full Windows x64 core ZIP from [Releases](https://github.com/jacky0jia/video_translator/releases/tag/v0.1.0-alpha.5), extract it, and read its English `README.md` or `README-PORTABLE.md`. Double-click `start-portable.bat` to start the application and `install-upstream.bat` for the dependency setup menu. You do not need to install Python or Node.js separately for this package.
+Download the full Windows x64 core ZIP from [Releases](https://github.com/jacky0jia/video_translator/releases), extract it, and read its English `README.md` or `README-PORTABLE.md`. Double-click `start-portable.bat` to start the application and `install-upstream.bat` for the dependency setup menu. You do not need to install Python or Node.js separately for this package.
 
 The core includes Python, the built frontend, the ASR small model, and eight reference voices. FFmpeg, Kokoro models/voices, espeakng-loader and Qwen models/runtime are installed directly from pinned upstream sources. The menu displays upstream terms, download progress and SHA-256 checks. Qwen installation continues in Settings with the download paths filled automatically. Use menu 5 to check installed components. For the default translation route, install LM Studio separately and download a suitable instruction model; Ollama and OpenAI-compatible providers are optional alternatives.
 
@@ -39,7 +39,7 @@ See the [English portable setup guide](packaging/UPSTREAM-INSTALL.md). English i
 
 ## Features
 
-The source checkout adds a collapsible **Output video** section under Dubbing, showing actual source parameters and an estimated output plan. **Auto balanced** follows non-AV1 source codecs and bitrate; when AV1 hardware encoding is unavailable, it uses bitrate-controlled HEVC/H.264 up to 1440p, without upscaling or changing frame timing. Choose **Keep source resolution**, **Keep source codec**, or **Custom** to override this strategy. Keeping AV1 may require much slower CPU encoding. Hardware usability is checked; unavailable custom codecs are reported rather than silently replaced. Without burned subtitles or the end note, dubbing copies the original video stream regardless of output strategy. Re-encoding is not lossless and size estimates are not guarantees. These changes are not yet included in the alpha.5 portable download.
+The source checkout adds a collapsible **Output video** section under Dubbing, showing actual source parameters and an estimated output plan. **Auto balanced** follows non-AV1 source codecs and bitrate; when AV1 hardware encoding is unavailable, it uses bitrate-controlled HEVC/H.264 up to 1440p, without upscaling or changing frame timing. Choose **Keep source resolution**, **Keep source codec**, or **Custom** to override this strategy. Keeping AV1 may require much slower CPU encoding. Hardware usability is checked; unavailable custom codecs are reported rather than silently replaced. Without burned subtitles or the end note, dubbing copies the original video stream regardless of output strategy. Re-encoding is not lossless and size estimates are not guarantees.
 
 - Local transcription with faster-whisper and automatic long-video chunking
 - Local LLM translation through LM Studio, with optional Ollama and OpenAI-compatible endpoints

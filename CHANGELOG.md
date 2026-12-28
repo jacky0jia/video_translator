@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.1.0-alpha.6 - 2026-12-28
+
+- Edit translated subtitles and dubbing scripts independently. Export bilingual XLSX, JSON or SRT review copies and preview changes before importing.
+- Check Chinese translations for unexpected characters, identify suspicious transcription fragments and protect deliberate edits.
+- Recover short dubbing delays before requesting shorter translations. Reject prolonged Qwen boundary noise and retry affected speech.
+- Group shared source text in the script editor and keep review links visible with compact notices.
+
 - Use a fixed 30-second context with word timestamps for local speech recognition, then split recognized output into display subtitles using the configurable subtitle segment duration.
 - Serialize in-process history transactions across managers and atomically replace saved history; preserve unreadable or invalid records instead of silently replacing them with empty history.
 - Recover interrupted rendering pipelines as failed rather than leaving phantom running states after restart; classify TTS/translation model preparation by stage rather than displaying it as transcription.

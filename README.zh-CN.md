@@ -14,7 +14,7 @@ Video Translator 在同一浏览器界面中完成视频转写、字幕翻译、
 
 此版本仅供同一台电脑上的浏览器访问，阻止局域网及跨站请求。请解压到新目录，保留旧安装用于回滚；配置及上游组件迁移方式见发行说明，安全边界见 [SECURITY.md](SECURITY.md)。
 
-> 当前 Windows 便携版：[`v0.1.0-alpha.5`](https://github.com/jacky0jia/video_translator/releases/tag/v0.1.0-alpha.5)。修正 alpha.4 的发行包隐私痕迹，保留任务流程、字幕时间和语音复用改进。仍处于 Alpha 阶段，质量和速度取决于模型与硬件。
+> Windows x64 便携版 · **v0.1.0-alpha.6** · [下载页面](https://github.com/jacky0jia/video_translator/releases)。在字幕预览上方点击「双语校对」可导出和导入 XLSX、JSON 或 SRT。字幕与配音稿独立保存。
 
 ## 利用现有显卡运行本地模型
 
@@ -24,7 +24,7 @@ NVIDIA CUDA 和 CPU 路线已验收，AMD RX 5700 XT 的 Qwen Vulkan 配音路�
 
 ## Windows 便携主体包
 
-从 [Releases](https://github.com/jacky0jia/video_translator/releases/tag/v0.1.0-alpha.5) 下载完整 Windows x64 ZIP 并解压，双击 `start-portable.bat` 启动、`install-upstream.bat` 打开依赖安装菜单。主体自带 Python、已构建前端、ASR small 和八个参考音色，无需另装 Python/Node.js。
+从 [Releases](https://github.com/jacky0jia/video_translator/releases) 下载完整 Windows x64 ZIP 并解压，双击 `start-portable.bat` 启动、`install-upstream.bat` 打开依赖安装菜单。主体自带 Python、已构建前端、ASR small 和八个参考音色，无需另装 Python/Node.js。
 
 FFmpeg、Kokoro/loader、Qwen 模型及 runtime 由用户从固定上游来源安装，菜单展示条款、进度并校验 SHA-256；Qwen 在设置页继续预检安装，路径自动填写。菜单 5 可校验已安装组件。默认本地翻译路线需另装 LM Studio 和指令模型，也可使用 Ollama 或其它兼容服务。
 
@@ -32,7 +32,7 @@ FFmpeg、Kokoro/loader、Qwen 模型及 runtime 由用户从固定上游来源�
 
 ## 功能
 
-源码版在 Dubbing 下增加可折叠的“输出视频”，显示原片实际参数及预计成片方案。默认“自动均衡”：非 AV1 跟随源编码和码率；AV1 硬编不可用时，采用体积受控的 HEVC/H.264，最高 1440p，不放大小视频、不改变帧率。也可选择“保持原分辨率”“保持源编码”或“自定义”；保留 AV1 可能需要耗时较长的 CPU 编码。会实际检查硬件能力，自定义编码不可用时提示，不静默更换。不叠加字幕或片尾说明时，无论输出策略如何，都直接保留原视频流。重新编码并非无损，体积为估算值而非保证。上述改进尚未包含在 alpha.5 便携下载包中。
+源码版在 Dubbing 下增加可折叠的“输出视频”，显示原片实际参数及预计成片方案。默认“自动均衡”：非 AV1 跟随源编码和码率；AV1 硬编不可用时，采用体积受控的 HEVC/H.264，最高 1440p，不放大小视频、不改变帧率。也可选择“保持原分辨率”“保持源编码”或“自定义”；保留 AV1 可能需要耗时较长的 CPU 编码。会实际检查硬件能力，自定义编码不可用时提示，不静默更换。不叠加字幕或片尾说明时，无论输出策略如何，都直接保留原视频流。重新编码并非无损，体积为估算值而非保证。
 
 - 使用 faster-whisper 本地转写，长视频自动分块
 - 使用 LM Studio 本地模型翻译，兼容 Ollama 和 OpenAI-compatible API
